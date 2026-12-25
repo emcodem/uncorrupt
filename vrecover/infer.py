@@ -72,9 +72,11 @@ def _tail(s, k, cabac, wp, wb, dbc, n0, n1):
     def rec(name, read, *a):
         p = r.p; v = read(*a); f[name] = (v, r.p - p); return v
     r.u(k["log2_frame_num"])
-    if not k["frame_mbs_only"] and r.u(1): r.u(1)
+    field = not k["frame_mbs_only"] and r.u(1)
+    if field: r.u(1)
     if s.idr: r.ue()
     if k["poc_type"] == 0: r.u(k["log2_poc"])
+    if k.get("poc_delta") and not field and k["poc_type"] == 0: r.se()      # only known from a reference file
     t = s.type
     if t == "B": rec("direct", r.u, 1)
     if t in "PB":

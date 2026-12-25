@@ -130,6 +130,7 @@ def pcm16(d, name):
 
 def rough(d, name, ch):
     """Step size between neighbours relative to loudness: well under 1 for sound read the right way, above 1 for anything else."""
+    if len(d) < 32 * PCM[name] * ch: return None
     if name[0] == "f":
         f = np.abs(np.frombuffer(d[:len(d) // 4 * 4], "<f4" if name.endswith("le") else ">f4"))
         if not np.isfinite(f).all() or (f > 4).any() or ((f > 0) & (f < 1e-12)).mean() > .01: return None

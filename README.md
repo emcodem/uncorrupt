@@ -12,6 +12,11 @@ If another picture in there looks better, run again with its value, which can be
 
     .venv\Scripts\python -m vrecover broken_file --set init_qp=23 --set chroma_qp=-2
 
+If you have a working file of the same camera or program, name it. Its settings are used if the broken file reads with
+them, which is faster and leaves nothing to guess; otherwise the search runs as usual:
+
+    .venv\Scripts\python -m vrecover broken_file --reference working_file
+
 Rebuilt without headers: H.264, HEVC, ProRes, VP9/VP8/AV1 and MP3/Opus in Matroska blocks, MJPEG in AVI and MOV, AAC,
 PCM (16, 24, 32 bit and float).
 Streams that describe themselves (TS, MP3, AC-3, FLAC ...) are handed to ffmpeg.
@@ -51,6 +56,7 @@ In-band parameter sets are currently ignored on purpose, so tests cannot cheat.
     .venv\Scripts\python tests\get_cameras.py      # real GoPro, iPhone, iPad and Pixel HEVC recordings (about 370 MB)
     .venv\Scripts\python tests\camera.py [names]   # those, cut at 80%, compared picture by picture
     .venv\Scripts\python tests\sound.py [names]    # raw sound formats, compared sample by sample
+    .venv\Scripts\python tests\like.py [names]     # with a reference file, fitting and wrong ones
     .venv\Scripts\python tests\matrix.py [file] [fault]   # 11 kinds of damage on every file
 
 ## License

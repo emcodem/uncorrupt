@@ -3,9 +3,37 @@ import argparse, json, os, re, subprocess, sys, time
 import av.logging
 import numpy as np
 from concurrent.futures import ThreadPoolExecutor
-from . import audio, hevc, infer, mux, nal, probes, search, tracks, visual
+from . import audio, hevc, infer, mux, nal, probes, reference, search, tracks, visual
 
 CHOSEN = {}                                              # settings the user decided
+LIKE = None                                              # a working file of the same kind, if there is one
+
+def find_sound(gaps, rep):
+    """Sound between the pictures: as in the reference file if that fits, else whatever it reads as."""
+    a = LIKE and LIKE.audio
+    if a and a["codec"].removeprefix("pcm_") in audio.PCM:
+        runs = [g for g in gaps if len(g) >= 256]; v = [x for r in runs[::max(1, len(runs) // 24)] if (x := audio.rough(r[:24576], a["codec"][4:], a["channels"])) is not None]
+        if runs and (not v or np.median(v) < .9): return dict(codec=a["codec"], channels=a["channels"], rates=[a["rate"]], clean=float(1 - np.median(v)) if v else 1, runs=runs)
+    got = audio.find_aac(gaps) or audio.find_pcm(gaps)
+    if a and got:
+        if got["codec"] == a["codec"] and got["channels"] == a["channels"] and a["rate"] in got["rates"]: got["rates"] = [a["rate"]]
+        else: rep["uncertain"].append(f"the sound differs from the reference file ({a['codec']} {a['rate']} Hz {a['channels']} ch)")
+    return got
+
+def tell_fit(like, say):
+    """A reference that does not fit the pictures is not believed about the sound either."""
+    global LIKE
+    say("  the reference file's settings " + ("fit" if like else "do not fit, going on without them"))
+    if not like: LIKE = None
+
+def like_fps(pictures, seconds):
+    """Picture rate of the reference file, if the sound here lasts as long as it says."""
+    f = LIKE and LIKE.video and LIKE.video["fps"]
+    if not f: return None
+    if not seconds: return f
+    real = pictures / seconds
+    if abs(real / f - 1) > .04: return None
+    return next((x for x in audio.FPS + [100, 120000 / 1001, 120, 240000 / 1001, 240] if abs(x / f - 1) < 4e-4), real)      # phones let it wander: then what was measured here
 
 def decide(cfg):
     return cfg.with_(**{k: v for k, v in CHOSEN.items() if hasattr(cfg, k)})
@@ -24,7 +52,8 @@ def settle_sound(aud, sizes, rep):
     want = {k: v for k, v in CHOSEN.items() if k in ("rate", "channels")}
     if want.get("channels"): aud["channels"] = want["channels"]; r = [x for x in r if x[3] == want["channels"]]
     if want.get("rate"): aud["rates"] = [want["rate"]]; r = [x for x in r if x[1] == want["rate"]]
-    aud["versions"] = [] if len(want) == 2 else audio.versions(aud, r)
+    aud["versions"] = [] if len(want) == 2 or len(aud["rates"]) == 1 and not want else audio.versions(aud, r)
+    if len(aud["rates"]) == 1: r = [x for x in r if x[3] == aud["channels"]]
     if r and r[0][4] < .012:
         aud["channels"] = r[0][3]
         return r[0][1], audio.exact_fps(sizes, aud, r[0][1], r[0][2])
@@ -87,7 +116,7 @@ def jpeg_stream(data, outdir, rep, say):
 
 def jpegs(jpg, snd, at, outdir, rep, say):
     if len(jpg) < 3: return False
-    aud, fps, more = audio.find_aac(snd) or audio.find_pcm(snd) if snd else None, 25, []
+    aud, fps, more = find_sound(snd, rep) if snd else None, 25, []
     if aud:
         rate = f = None
         if aud["codec"] != "aac": rate, f = settle_sound(aud, spread(at, snd, len(jpg)), rep)
@@ -114,7 +143,7 @@ def prores(data, outdir, rep, say):
     for i, (a, b, _) in enumerate([*us, (len(data), 0, 0)]):
         if a > p: gaps.append(data[p:a]); at.append(i)
         p = b
-    fps, snd = tracks.FRAME_RATES.get(code), audio.find_aac(gaps) or audio.find_pcm(gaps)
+    fps, snd = tracks.FRAME_RATES.get(code), find_sound(gaps, rep)
     more = []
     if snd:
         rate = f = None
@@ -167,10 +196,12 @@ def hevc_video(data, units, outdir, rep, say):
     # rare units may have been skipped, so look for anything that could be a keyframe before giving up
     if not any(hevc.kind(u) in hevc.IRAP for u in vcl) and len(nal.fill(data, units, nal.HEVC, lambda u: hevc.kind(u) in hevc.IRAP and u[2] >= 128 and len(u) > 1500)) == len(units):
         rep["uncertain"].append("HEVC pictures found, but no keyframe survived: the others only describe changes and cannot be shown"); return None
-    sols = hevc.solve(vcl, lambda m: say("  " + m))
-    if not sols: rep["uncertain"].append("HEVC slices found, but no settings read them to the end"); return None
-    cfg, ev = hevc.refine(sols, vcl)
-    more = nal.fill(data, units, nal.HEVC, lambda u: cfg.intact(u) == 1)
+    like = LIKE and LIKE.config("hevc", vcl)
+    if LIKE: tell_fit(like, say)
+    sols = [] if like else hevc.solve(vcl, lambda m: say("  " + m))
+    if not sols and not like: rep["uncertain"].append("HEVC slices found, but no settings read them to the end"); return None
+    cfg, ev = (like, dict(exact="all settings from the reference file:")) if like else hevc.refine(sols, vcl)
+    more = units if like and like.unreadable else nal.fill(data, units, nal.HEVC, lambda u: cfg.intact(u) == 1)
     if len(more) > len(units): say(f"  {len(more) - len(units)} more slices found by reading the gaps with these settings")
     units = more; vcl = [u for _, _, u in units if hevc.kind(u) < 32]
     with ThreadPoolExecutor(8) as ex: whole = dict(zip(map(id, vcl), ex.map(cfg.intact, vcl)))
@@ -184,6 +215,11 @@ def hevc_video(data, units, outdir, rep, say):
     first = next((i for i, p in enumerate(pics) if cfg.key(p)), 0)
     every, pics = len(pics), pics[first:]
     while len(pics) > 1 and hevc.kind(pics[1][0]) in (8, 9): del pics[1]; first += 1      # refer to pictures before the first keyframe
+    if like:
+        cfg = decide(cfg); w, h = cfg.width - cfg.crop_right, cfg.height - cfg.crop_bottom
+        rep["video"] = dict(codec="hevc", width=w, height=h, bit_depth=cfg.bit_depth, pictures=len(pics), damaged=hurt, reference=True)
+        say(f"LOCKED HEVC {w}x{h} {cfg.bit_depth} bit from the reference file, {hurt} of {every} pictures damaged")
+        return cfg, units, pics, every, first
     cfg, pics, lists = hevc.explicit(cfg, pics, lambda m: say("  " + m))
     if lists:
         rep["reference_lists"] = lists; close = [k for k, r in lists.items() if not isinstance(r[0][0], str) and r[1][0] < 1.04 * r[0][0]]
@@ -242,7 +278,9 @@ def recover(path, outdir, say=print):
     cover = sum(e - p for p, e, _ in units) / max(1, len(data))
     say(f"H.264 units: {len(units)}, {len(pics)} pictures, {cover:.0%} of the data")
     looks_hevc = any("HEVC" in n for n in names)
-    sols = search.solve([n for p in pics for n in p], lambda m: say("  " + m)) if len(pics) > 2 and cover > .05 and not looks_hevc else []
+    like = LIKE and len(pics) > 0 and LIKE.config("h264", [n for p in pics for n in p])
+    if LIKE and LIKE.video and LIKE.video["codec"] == "h264": tell_fit(like, say)
+    sols = [(like, dict(reference=True))] if like else search.solve([n for p in pics for n in p], lambda m: say("  " + m)) if len(pics) > 2 and cover > .05 and not looks_hevc else []
     cfg = None
     if not sols:                                         # a few chance matches can seem to cover a lot, so always look
         hu = nal.annexb(data) if "HEVC (start codes)" in names else nal.length_prefixed(data, nal.HEVC)
@@ -257,7 +295,7 @@ def recover(path, outdir, say=print):
         lost = {id(p[0]) for p in pics} - kept
         units = [u for u in units if id(u[2]) not in lost]
         pics = [p for p in pics if id(p[0]) in kept]
-        rng, cam = visual.full_range(cfg, pics), camera(data)
+        rng, cam = 0 if like else visual.full_range(cfg, pics), camera(data)
         if cam: rep["camera"] = cam; say(f"camera: {cam}")
         if rng is None:
             rng = bool(cam)                              # GoPro telemetry: these cameras record full range
@@ -265,6 +303,11 @@ def recover(path, outdir, say=print):
         cfg = cfg.with_(full_range=int(rng))
         first = next(i for i, p in enumerate(pics) if p[0][0] & 31 == 5 or not any(q[0][0] & 31 == 5 for q in pics))
         every, pics = len(pics), pics[first:]
+    if sols and like:
+        cfg = decide(cfg); w, h = cfg.width_mbs * 16 - cfg.crop_right, cfg.height_mbs * 16 - cfg.crop_bottom
+        rep["video"] = dict(codec="h264", width=w, height=h, pictures=len(pics), reference=True)
+        say(f"LOCKED H.264 {w}x{h} from the reference file")
+    elif sols and cfg.fmt == "h264":
         fits = search.references(cfg, pics, ev["nref0_clean"])
         if fits and cfg.nref0 not in fits: cfg = cfg.with_(nref0=min(fits))
         cfg, vis = visual.settle(cfg, pics, fits)
@@ -292,7 +335,7 @@ def recover(path, outdir, say=print):
         if a > p: gaps.append(data[p:a]); at.append(seen)
         p = b; seen += bool(cfg and len(u) > 2 and cfg.starts(u))
     claimed = found and found[0][0] > .5 and not sols
-    aud = None if claimed else audio.find_aac(gaps) or audio.find_pcm(gaps)
+    aud = None if claimed else find_sound(gaps, rep)
     fps, rate, pcm = 25, None, None
     if aud:
         rate = 44100 if 44100 in aud["rates"] and not sols else aud["rates"][0]
@@ -306,7 +349,9 @@ def recover(path, outdir, say=print):
                 r = [(x[0], x[1], x[2], 0 if x[0] < 6 else 1) for x in audio.staircase(points, aud["rates"])[:4]]
                 if r[1][0] - r[0][0] < .1: rep["uncertain"].append(f"{r[0][1]} Hz at {float(r[0][2]):.3f} fps, runner-up {r[1][1]} Hz at {float(r[1][2]):.3f}")
             else: r = audio.rates(pcm.shape[1], every, aud["rates"])
-            if r[0][3] < .02:
+            if f := len(aud["rates"]) == 1 and like_fps(every, pcm.shape[1] / aud["rates"][0]):
+                fps = f; rate = aud["rates"][0]; pcm = pcm_of(aud, rate)[:, round(first / fps * rate):]
+            elif r[0][3] < .02:
                 _, rate, fps, _ = r[0]
                 pcm = pcm_of(aud, rate)[:, round(first / fps * rate):]      # sound before the first usable picture
                 if r[0][3] > .008: rep["uncertain"].append(f"{rate} Hz at {float(fps):.3f} fps fits only roughly, data is missing")
@@ -314,7 +359,7 @@ def recover(path, outdir, say=print):
             elif "counts" in aud and every > 30 and (near := audio.roughly(points, aud["rates"])) and near[0] < .1:
                 _, rate, fps = near; pcm = pcm_of(aud, rate)[:, round(first / fps * rate):]
                 rep["uncertain"].append(f"variable frame rate, about {fps} fps with {rate} Hz sound: check the pitch")
-            else: rep["uncertain"].append("frame rate and sample rate: durations fit no common pair")
+            else: fps = like_fps(every, 0) or fps; rep["uncertain"].append("frame rate and sample rate: durations fit no common pair")
         else: rep["uncertain"].append(f"sample rate {rate}, could be any of {aud['rates']}: listen for pitch")
         rep["audio"] = dict(codec=aud["codec"], channels=aud["channels"], rate=rate, samples=pcm.shape[1], clean=round(aud["clean"], 3))
         say(f"LOCKED {aud['codec']} {rate} Hz, {aud['channels']} ch, {aud['clean']:.0%} of the other data")
@@ -324,7 +369,8 @@ def recover(path, outdir, say=print):
     if sols:
         if not aud:
             if cfg.fmt == "hevc" and cfg.apple(): fps = 30
-            rep["uncertain"].append(f"frame rate assumed {fps}: no audio to compare with")
+            if f := like_fps(every, 0): fps = f
+            else: rep["uncertain"].append(f"frame rate assumed {fps}: no audio to compare with")
         rep["video"]["fps"] = round(float(fps), 3)
         f = os.path.join(outdir, "recovered.mkv"); mux.write(f, cfg, pics, fps, pcm, rate or 0); rep["outputs"].insert(0, f)
     rep["status"] = "recovered" if sols or aud else "identified only" if found else "nothing found"
@@ -341,6 +387,8 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("file"); ap.add_argument("-o", "--out")
     ap.add_argument("--set", action="append", default=[], metavar="NAME=VALUE", help="use this value instead of judging it, e.g. init_qp=23 or chroma_qp=-2 as offered in the *_choices.png files")
+    ap.add_argument("--reference", metavar="FILE", help="a working file of the same camera or program: its settings are used if they fit")
     a = ap.parse_args()
+    if a.reference: LIKE = reference.Reference(a.reference)
     CHOSEN.update((k, int(v)) for k, v in (x.split("=") for x in a.set))
     recover(a.file, a.out or os.path.join("out", os.path.splitext(os.path.basename(a.file))[0]))

@@ -73,8 +73,15 @@ def header(b, H, curr_=None, npred=None):
                 if d > 64: return None
         o["rps_end"] = r.p; o["curr"] = curr
         if H["lt"]:
-            for _ in range(n := r.ue()):
-                if n > 8: return None
+            if k := H.get("lt_sps", 0):                  # long-term pictures listed in the sps, only known from a reference file
+                if (m := r.ue()) > k: return None
+            else: m = 0
+            n = r.ue()
+            if n + m > 8: return None
+            for i in range(m):
+                r.u((k - 1).bit_length()); curr += 1
+                if r.u(1): r.ue()
+            for _ in range(n):
                 r.u(H["poc"]); curr += r.u(1)
                 if r.u(1): r.ue()
         if H["tmvp"]: tm = r.u(1)
@@ -553,7 +560,7 @@ class Config:
         c.strong_intra, c.merge_level, c.sublayers, c.pps_id, c.depth_open, c.seen = int(H["tmvp"] and not H["nsets"]), 2, 1, 0, False, {}
         c.__dict__.update(k)
     def with_(c, **k):
-        n = object.__new__(Config); n.__dict__.update(c.__dict__); n.__dict__.update(k); return n
+        n = object.__new__(type(c)); n.__dict__.update(c.__dict__); n.__dict__.update(k); return n
     def key(c, p): return kind(p[0]) in IRAP
     def apple(c):
         """Header style of Apple's hardware encoder, seen in every iPhone and iPad so far. A hint for what no decoder can check."""
