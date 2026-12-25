@@ -79,7 +79,7 @@ def fill(data, units, codec, accept):
         p = max(p, t)
     return sorted(out, key=lambda x: x[0])
 
-def length_prefixed(data, codec=AVC, max_size=8 << 20):
+def length_prefixed(data, codec=AVC, max_size=8 << 20, drop=None):
     """Best non-overlapping set of [u32 length][NAL] units, by dynamic programming over candidates."""
     a = np.frombuffer(data, np.uint8)
     n = len(a)
@@ -104,6 +104,7 @@ def length_prefixed(data, codec=AVC, max_size=8 << 20):
     for p, e in zip(pos, end):
         s = codec.sig(data[p + 4:min(e, p + 40)])
         if s and (not codec.delimiter(data[p + 4]) or e - p == codec.aud): cands.append((p, e, s))     # delimiters are 2 bytes
+    if drop: cands = [c for c in cands if not drop(data[c[0] + 4:min(c[1], c[0] + 1028)])]
     if not cands: return []
     starts = {p for p, _, _ in cands}
     chained = Counter(s for p, e, s in cands if e in starts)

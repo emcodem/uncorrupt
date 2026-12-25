@@ -12,7 +12,8 @@ If another picture in there looks better, run again with its value, which can be
 
     .venv\Scripts\python -m vrecover broken_file --set init_qp=23 --set chroma_qp=-2
 
-Rebuilt without headers: H.264, HEVC, ProRes, VP9/VP8/AV1 and MP3/Opus in Matroska blocks, MJPEG in AVI, AAC, PCM.
+Rebuilt without headers: H.264, HEVC, ProRes, VP9/VP8/AV1 and MP3/Opus in Matroska blocks, MJPEG in AVI and MOV, AAC,
+PCM (16, 24, 32 bit and float).
 Streams that describe themselves (TS, MP3, AC-3, FLAC ...) are handed to ffmpeg.
 
 `vrecover/` is the Python prototype. `core/` is the start of the portable C++ core for the final tools.
@@ -23,6 +24,10 @@ Streams that describe themselves (TS, MP3, AC-3, FLAC ...) are handed to ffmpeg.
 3. `search.py`  decodes one row to get QP and an approximate width, then the exact width, then the height
 4. `visual.py`  settles what decoders cannot notice: a keyframe should look like the picture before it
 5. `audio.py`   decodes the gaps as AAC or PCM; samples per picture gives sample rate and frame rate
+
+Raw PCM says nothing about its speed. Sound bytes between the first 100 pictures = rate x channels x sample size
+/ frame rate, and few common combinations fit. Whatever else fits is written to `sound_versions/` to compare by ear
+and can be chosen with `--set rate=48000 --set channels=2`.
 
 ## How HEVC is solved
 ffmpeg's HEVC decoder accepts many wrong settings silently, so `core/hevc_parse.cpp` reads the symbols itself.
@@ -45,6 +50,7 @@ In-band parameter sets are currently ignored on purpose, so tests cannot cheat.
     .venv\Scripts\python tests\gopro.py            # GoPro samples cut at 80% (corpus/gopro_dl)
     .venv\Scripts\python tests\get_cameras.py      # real GoPro, iPhone, iPad and Pixel HEVC recordings (about 370 MB)
     .venv\Scripts\python tests\camera.py [names]   # those, cut at 80%, compared picture by picture
+    .venv\Scripts\python tests\sound.py [names]    # raw sound formats, compared sample by sample
     .venv\Scripts\python tests\matrix.py [file] [fault]   # 11 kinds of damage on every file
 
 ## License

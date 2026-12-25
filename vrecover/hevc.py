@@ -1,5 +1,5 @@
 """HEVC without parameter sets. The native parser is the judge: a slice must end exactly on its stop bit."""
-import os, re
+import os, re, time
 from bisect import bisect_left
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
@@ -413,9 +413,12 @@ def _strongest(b, base, structs, kinds, reach):
     top = np.argsort(-sig, kind="stable")[:24]; top = top[sig[top] > max(12, sig[top[0]] / 3)]
     return rows[top], sig[top], len(rows)
 
+def clock():
+    """Seconds of work done, not seconds passed: a busy or slow computer must not make the search give up earlier."""
+    return time.process_time() / (.7 * THREADS)
+
 def follow(leads, o, lays, pics, until, sizes_=("known", "every")):
     """Settings seen at the start of a damaged picture, tried on other pictures."""
-    import time
     keep = ("log2_ctb", "log2_min_cb", "log2_max_tb", "log2_min_tb", "cu_qp_delta", "qp_delta_depth", "depth_intra", "sign_hiding", "transform_skip", "chroma_format", "bit_depth", "transquant_bypass")
     ss = list({str(d): d for d in ({k: f[k] for k in keep} | dict(amp=a, depth_inter=d) for f in leads for a in (1, 0) for d in (0, 1, 2, 3))}.values())
     inits = sorted({f["qp"] - o["delta"] for f in leads})
@@ -424,7 +427,7 @@ def follow(leads, o, lays, pics, until, sizes_=("known", "every")):
         for i in few[len(few) // 8:][:3]:
             q = os[i]
             for sizes in [dict(known=SIZES, every=WIDTHS)[x] for x in sizes_]:
-                if time.time() > until: return []
+                if clock() > until: return []
                 qps = [x + q["delta"] for x in inits if 0 <= x + q["delta"] <= 51]
                 hits = attempt(pics[i], H, q, slice_rows(q, H["wpp"]), qps, ss if sizes is SIZES else ss[:8], sizes)
                 if good := confirm(hits[:3000], H, os, ps, lambda f: f["qp"] - q["delta"]): return good
@@ -432,29 +435,28 @@ def follow(leads, o, lays, pics, until, sizes_=("known", "every")):
 
 def solve(units, note=print, budget=45):
     """Settings from the picture that says most, confirmed on many others; then the slow way."""
-    import time
-    t0 = time.time(); pics = pictures(units); skip, lays = layouts(pics, note=note); pics = pics[skip:]
+    t0 = clock(); pics = pictures(units); skip, lays = layouts(pics, note=note); pics = pics[skip:]
     if not lays: return []
     lays = [l for l in lays if l[0] > lays[0][0] - 60]
     first = next((i for i, p in enumerate(pics[:40]) if kind(p[0]) in (19, 20)), 0)
     if not any(o and o["type"] == 2 for _, _, os, _ in lays for o in os.values()):      # no keyframe: small slices say more
         if good := solve_small(units, note, 12): return good
     normal = list(structures()); wide = list(every_structure()); done = set()
-    memo, open_leads = {}, []
+    memo, open_leads, through = {}, [], False              # through: some keyframe was read to its end, so it is not damaged
     early = [(normal, KINDS[0], 512, 1, "known"), (normal, KINDS[0], 2048, 1, "known"), (normal, KINDS[1], 512, 1, "known"), (normal, KINDS[2], 512, 1, "known"), (normal, KINDS[1], 2048, 1, "known")]
     quick = early + [(normal, KINDS[0], 2048, 2, "every")] + [(normal, k, 512, 1, "more") for k in KINDS] + [(normal, KINDS[0], 512, 2, "every")] + [(normal, k, 512, 1, "every") for k in KINDS[1:]]
     deep = [(normal, KINDS[0], 256, 2, "every"), (normal, KINDS[0], 512, 1, "deep"), (wide, KINDS[0] + KINDS[1][:1], 512, 1, "every"), (normal, KINDS[1], 512, 1, "deep")]
     for n, (structs, kinds, reach, depth, more_tries) in enumerate(quick + deep):
-        if n == 2 and (good := solve_small(units, lambda m: note(m) if m.startswith("solved") else None, 5)): return good
-        if n in (2, len(early)):                         # keyframes look damaged: a short turn for whatever does without whole ones
-            until = t0 + budget if n > 2 else time.time() + 8
+        if n == 2 and not through and (good := solve_small(units, lambda m: note(m) if m.startswith("solved") else None, 5)): return good
+        if n == len(early) or n == 2 and not through:                         # keyframes look damaged: a short turn for whatever does without whole ones
+            until = t0 + budget if n > 2 else clock() + 8
             for _, i, o, leads in sorted(open_leads, key=lambda x: -x[0])[:5]:
-                if good := follow(leads, o, lays, pics[first:], until, ("known",)): note(f"solved from the undamaged start of picture {i} after {time.time() - t0:.1f}s"); return good
+                if good := follow(leads, o, lays, pics[first:], until, ("known",)): note(f"solved from the undamaged start of picture {i} after {clock() - t0:.1f}s"); return good
         for score, H, os, ps in lays:
             keys = sorted((i for i, o in os.items() if o and o["type"] == 2), key=lambda i: len(ps[i]), reverse=True)[:depth]
             inter = sorted((i for i, o in os.items() if o and o["type"] != 2 and (o["over"] or o["type"] == 1)), key=lambda i: len(ps[i]), reverse=True)[:depth]
             for i in keys + (inter if not keys else []):
-                if time.time() - t0 > budget: break
+                if clock() - t0 > budget: break
                 o = os[i]; k = (i, o["start"], o["delta"], o["sao"], H["wpp"], id(structs), str(kinds), reach, more_tries, o["n0"], o["n1"])
                 if k in done: continue
                 done.add(k)
@@ -463,22 +465,25 @@ def solve(units, note=print, budget=45):
                 hits = hits or by_signal(pics[first + i], H, o, ss, kinds, reach, note, more_tries, leads, memo)
                 if not hits:
                     # noise stays below about 90, so this start is certainly right even if the rest is damaged
-                    if leads and leads[0]["strength"] > 200 and n < len(early) and (good := follow(leads, o, lays, pics[first:], t0 + budget)): note(f"solved from the undamaged start of picture {i} after {time.time() - t0:.1f}s"); return good
+                    if leads and leads[0]["strength"] > 200 and n < len(early) and (good := follow(leads, o, lays, pics[first:], t0 + budget)): note(f"solved from the undamaged start of picture {i} after {clock() - t0:.1f}s"); return good
                     if leads and n < len(early): open_leads.append((leads[0]["strength"], i, o, leads))
-                    if leads and more_tries == "every" and (good := follow(leads, o, lays, pics[first:], t0 + budget, ("every",))): note(f"solved from the undamaged start of picture {i} after {time.time() - t0:.1f}s"); return good
+                    if leads and more_tries == "every" and (good := follow(leads, o, lays, pics[first:], t0 + budget, ("every",))): note(f"solved from the undamaged start of picture {i} after {clock() - t0:.1f}s"); return good
                     continue
+                through = True
+                # the same bits often read equally well with another bit depth, which only shows in other pictures
+                twin = [f | dict(bit_depth=18 - f["bit_depth"]) for f in hits[:20] if f["bit_depth"] in (8, 10)]
+                hits = hits + [f for f, e in zip(twin, try_all(pics[first + i][0], core.params(twin))[1]) if e and f not in hits] if twin else hits
                 for _, H2, os2, ps2 in [l for l in lays if l[2].get(i) and slice_rows(l[2][i], l[1]["wpp"]) == slice_rows(o, H["wpp"]) and l[2][i]["delta"] == o["delta"]]:
                     more = [f | dict(amp=a, depth_inter=d) for f in hits for a in (1, 0) for d in (0, 1, 2, 3, 4)] if o["type"] == 2 else hits
                     good = confirm(more[:3000], H2, os2, ps2, lambda f: f["qp"] - o["delta"])
-                    if good: note(f"solved on picture {i} after {time.time() - t0:.1f}s"); return good
+                    if good: note(f"solved on picture {i} after {clock() - t0:.1f}s"); return good
     return solve_small(units, note, budget / 2)
 
 def solve_small(units, note=print, budget=30):
     """Blind solution from the smallest useful inter slices, confirmed on others and on keyframes."""
-    import time
-    t0 = time.time(); pics = pictures(units)
+    t0 = clock(); pics = pictures(units)
     skip, lays = layouts(pics, note=note); pics = pics[skip:]
-    note(f"layouts took {time.time() - t0:.1f}s")
+    note(f"layouts took {clock() - t0:.1f}s")
     if not lays: return []
     first = next((i for i, p in enumerate(pics[:40]) if kind(p[0]) in (19, 20)), 0)
     lays = [l for l in lays if l[0] > lays[0][0] - 60][:8]
@@ -494,7 +499,7 @@ def solve_small(units, note=print, budget=30):
     plan += [(0, i, same, SIZES, l, {}) for i in near for l in lays] + [(k, [0], full, SIZES, l, {}) for k in range(2) for l in lays[:2]]
     done = set()
     for pick, inits, structs, sizes, (score, H, os, ps), extra in plan:
-        if time.time() - t0 > budget: note("gave up: time budget used"); break
+        if clock() - t0 > budget: note("gave up: time budget used"); break
         inter = [i for i, o in os.items() if o and o["type"] != 2] or [i for i, o in os.items() if o]
         inter.sort(key=lambda i: (len(ps[i]) < 200, not os[i].get("over") and os[i]["type"] == 0, len(ps[i])))
         if len(inter) <= pick: continue
@@ -506,7 +511,7 @@ def solve_small(units, note=print, budget=30):
             done.add(k)
             hits = attempt(pics[first + test], H, o, base, [26 + i + o["delta"] for i in inits if 0 <= 26 + i + o["delta"] <= 51], structs, sizes)
             good = confirm(hits[:3000], H, os, ps, lambda f: f["qp"] - o["delta"])
-            if good: note(f"solved on slice {test} after {time.time() - t0:.1f}s, {len(hits)} candidates"); return good
+            if good: note(f"solved on slice {test} after {clock() - t0:.1f}s, {len(hits)} candidates"); return good
     return []
 
 def confirm(hits, H, os, ps, f_init):
@@ -530,8 +535,9 @@ def confirm(hits, H, os, ps, f_init):
     fs = [(f | dict(depth_intra=d), q) for _, f, q in alive[:400] for d in dict.fromkeys((f["depth_inter"], 0, 1, 2, 3))]
     ks = sum(score(i, fs)[:, 0].astype(int) for i in keys) if keys else np.zeros(len(fs), int)
     fs = [(x, int(k)) for x, k in zip(fs, ks) if k == ks.max()]
-    for nd in DEFAULTS:
-        n = sum(score(i, [x for x, _ in fs], [{}] if os[i].get("over") else [dict(nref0=nd[0], nref1=nd[1])])[:, 0].astype(int) for i in use)
+    fits = [score(i, [x for x, _ in fs], [{}] if os[i].get("over") else [dict(nref0=a, nref1=b) for a, b in DEFAULTS]) for i in use]
+    for j, nd in enumerate(DEFAULTS):
+        n = sum(e[:, j if e.shape[1] > 1 else 0].astype(int) for e in fits)
         out += [(int(m) + 3 * k, f | dict(init_qp=q, n0=nd[0], n1=nd[1]), dict(inter=f"{m}/{len(use)}", keys=f"{k}/{len(keys)}")) for ((f, q), k), m in zip(fs, n)]
     top = max(x[0] for x in out)
     return [(f, H, e) for s, f, e in out if s == top] if top >= 2 else []

@@ -114,27 +114,92 @@ def roughly(points, allowed):
     if slope <= 0: return None
     return min(((abs(log(slope / (r / f))) + .01 * i, r, f) for i, r in enumerate(allowed[:2]) for f in (30, 60, 25, 50, 24, 120, 240)), key=lambda q: q[0])
 
+PCM = {"s16le": 2, "s16be": 2, "s24le": 3, "s24be": 3, "f32le": 4, "f32be": 4, "s32le": 4, "s32be": 4}      # bytes per sample
+
+def width(name): return PCM[name.removeprefix("pcm_")]
+
 def pcm16(d, name):
-    """Samples as 16 bit; of 24-bit sound the top two bytes."""
-    if "24" in name:
-        a = np.frombuffer(d[:len(d) // 3 * 3], np.uint8).reshape(-1, 3)
-        return (a[:, 1:] if name.endswith("le") else a[:, :2]).copy().view("<i2" if name.endswith("le") else ">i2").ravel().astype(np.int16)
-    return np.frombuffer(d[:len(d) // 2 * 2], "<i2" if name.endswith("le") else ">i2").astype(np.int16)
+    """Samples as 16 bit; of longer whole numbers the top two bytes."""
+    name = name.removeprefix("pcm_"); w = PCM[name]; little = name.endswith("le")
+    d = d[:len(d) // w * w]
+    if name[0] == "f":
+        x = np.nan_to_num(np.frombuffer(d, "<f4" if little else ">f4").astype(np.float64), nan=0, posinf=0, neginf=0)
+        return (np.clip(x, -1, 1) * 32767).astype(np.int16)
+    a = np.frombuffer(d, np.uint8).reshape(-1, w)
+    return (a[:, w - 2:] if little else a[:, :2]).copy().view("<i2" if little else ">i2").ravel().astype(np.int16)
+
+def rough(d, name, ch):
+    """Step size between neighbours relative to loudness: well under 1 for sound read the right way, above 1 for anything else."""
+    if name[0] == "f":
+        f = np.abs(np.frombuffer(d[:len(d) // 4 * 4], "<f4" if name.endswith("le") else ">f4"))
+        if not np.isfinite(f).all() or (f > 4).any() or ((f > 0) & (f < 1e-12)).mean() > .01: return None
+    if name[0] == "s" and PCM[name] == 4:                # floats and pairs of 16-bit samples also look like slow 32-bit sound
+        e = name[-2:]; low = np.frombuffer(d[:len(d) // 4 * 4], "<i2" if e == "le" else ">i2")[0 if e == "le" else 1::2].astype(float)
+        if rough(d, "f32" + e, ch) is not None or low.std() > 8 and np.abs(low[ch:] - low[:-ch]).mean() < .7 * np.abs(low - low.mean()).mean(): return None
+    x = pcm16(d, name).astype(float); y = x[:len(x) // ch * ch].reshape(-1, ch)
+    if len(y) < 32 or y.std() < 8: return None
+    step = np.abs(np.diff(y, axis=0)).mean() / (np.abs(y - y.mean(0)).mean() + 1)
+    if ch == 1:                                          # two equal channels read as one move only at every second step
+        e = np.abs(np.diff(x)); a, b = e[::2].mean(), e[1::2].mean()
+        if min(a, b) < .5 * max(a, b): return 1 + step
+    return step
+
+def sounds(b):
+    """Whether a few bytes read as smooth sound, which coded pictures never do."""
+    b = b[:4096]
+    return any((r := rough(b[k:], n, c)) is not None and r < .35 for n in ("s16le", "s16be", "s24le", "s24be", "f32le") for c in (1, 2) for k in range(PCM[n]))
 
 def find_pcm(runs):
-    d = max(runs, key=len, default=b"")
-    d = d[:1 << 18]
-    if len(d) < 4096: return None
+    """Sample format and channels, by vote over pieces spread through the file."""
+    runs = [r for r in runs if len(r) >= 256]            # shorter pieces are headers
+    if sum(map(len, runs)) < 4096: return None
+    pieces = [r[i:i + 24576] for r in runs[:: max(1, len(runs) // 24)] for i in range(0, len(r), max(24576, len(r) // 240 * 24))][:48]
     best = []
-    for name, width, dt in (("s16le", 2, "<i2"), ("s16be", 2, ">i2"), ("s24le", 3, None), ("s24be", 3, None)):
-        x = pcm16(d[:len(d) // 48 * 48], name).astype(float)
+    for name in PCM:
         for ch in (1, 2):
-            y = x.reshape(-1, ch)
-            if y.std() < 8: continue
-            best.append((np.abs(np.diff(y, axis=0)).mean() / (np.abs(y - y.mean(0)).mean() + 1), name, ch))
+            v = [x for x in (rough(p, name, ch) for p in pieces) if x is not None]
+            if len(v) > .3 * len(pieces): best.append((float(np.median(v)), name, ch))
     if not best: return None
     s, name, ch = min(best)
-    return dict(codec="pcm_" + name, channels=ch, rates=[48000, 44100, 32000, 96000], clean=1 - s, runs=runs) if s < 0.5 else None
+    # sound at low rates is rough even when read right, but still far smoother than read any other way
+    other = min((x for x, n, _ in best if n != name), default=9)
+    return dict(codec="pcm_" + name, channels=ch, rates=[48000, 44100, 32000, 96000, 22050, 16000, 8000], clean=1 - s, runs=runs) if s < 0.5 or s < .8 and s < .7 * other else None
+
+def interleaved(sizes, aud, look=100):
+    """Recorders store each stretch of sound next to its pictures, so sound bytes per picture over the first
+    pictures = rate x channels x sample size / frame rate. sizes: sound bytes before each picture.
+    Returns ranked (error, rate, fps, channels); damage further on does not matter."""
+    out = []
+    v = np.array(sizes, float)
+    if len(v) < 12: return []
+    ends = np.flatnonzero(v > 0)
+    if len(ends) < 3: return []
+    # whole periods only: from one stretch of sound to the last one within reach
+    near = ends[ends < ends[0] + look]; near = near if len(near) > 2 else ends[:3]
+    a, b = near[0], near[-1]
+    per = v[a:b].sum() / (b - a)
+    for c in (1, 2):
+        for i, r in enumerate(aud["rates"]):
+            for j, f in enumerate(FPS):
+                e = abs(log(per / width(aud["codec"]) / c / (r / f)))
+                out.append((e + (.02 if c != aud["channels"] else 0) + .0004 * i + .0006 * j, r, f, c, e))
+    return sorted(out)
+
+def exact_fps(sizes, aud, rate, fps):
+    """30 or 29.97: a thousandth only shows over the whole length, as a staircase of pictures against sound."""
+    near = [f for f in FPS if abs(f / fps - 1) < .002]
+    if len(near) < 2 or len(sizes) < 60: return fps
+    k = 1024 * width(aud["codec"]) * aud["channels"]; total = 0; pts = []
+    for i, n in enumerate(sizes):
+        if n: pts.append((i, total / k)); total += n
+    if len(pts) < 20: return fps
+    return next(f for _, _, f in staircase(pts, [rate]) if f in near)
+
+def versions(aud, ranked, limit=4):
+    """Ways to play the sound that the file does not rule out, best first: [(rate, channels)]."""
+    good = [(x[1], x[3]) for x in ranked if x[4] < .012]
+    more = [(r, aud["channels"]) for r in aud["rates"][:3]] if not good else []
+    return list(dict.fromkeys(good + more))[:limit]
 
 def rates(samples, pictures, allowed):
     """Samples per picture pins down (sample rate, frame rate) as a pair, assuming equal durations."""

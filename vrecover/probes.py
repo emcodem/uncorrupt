@@ -95,6 +95,23 @@ def flac_file(d):
     info = b"\x00\x10\xff\xff" + bytes(6) + (rate << 44 | (ch - 1) << 41 | (bps - 1) << 36).to_bytes(8, "big") + bytes(16)
     return b"fLaC\x80\0\0\x22" + info + d[p:]
 
+_MARK = re.compile(rb"\xff[^\0\xff\xd0-\xd7]", re.S)
+
+def jpeg_end(d, p):
+    """End of the JPEG picture at p, following its segments, or 0."""
+    p += 2
+    while p + 4 <= len(d) and d[p] == 0xFF:
+        t = d[p + 1]
+        if t == 0xD9: return p + 2
+        if t == 0xFF: p += 1; continue
+        if t < 0xC0 or 0xD0 <= t <= 0xD8: return 0
+        p += 2 + int.from_bytes(d[p + 2:p + 4], "big")
+        if t == 0xDA:                                    # coded data: a marker in there is always real
+            m = _MARK.search(d, p)
+            if not m: return 0
+            p = m.start()
+    return p + 2 if d[p:p + 2] == b"\xff\xd9" else 0
+
 def avi_chunks(d):
     out = []; pat = re.compile(rb"0[0-9](?:dc|db|wb)"); p = 0
     while m := pat.search(d, p):

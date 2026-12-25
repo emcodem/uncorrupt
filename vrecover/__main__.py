@@ -14,9 +14,39 @@ def pcm_of(a, rate):
     if a["codec"] == "aac":
         x = np.concatenate(audio.aac(a["runs"], rate, a["channels"]), axis=1)
         return (np.clip(x, -1, 1) * 32767).astype(np.int16)
-    k = (3 if "24" in a["codec"] else 2) * a["channels"]
+    k = audio.width(a["codec"]) * a["channels"]
     d = b"".join(r[:len(r) // k * k] for r in a["runs"])
     return audio.pcm16(d, a["codec"]).reshape(-1, a["channels"]).T
+
+def settle_sound(aud, sizes, rep):
+    """Rate, channels and picture rate of PCM from how much of it lies between the first pictures; the user's word comes first."""
+    r = audio.interleaved(sizes, aud)
+    want = {k: v for k, v in CHOSEN.items() if k in ("rate", "channels")}
+    if want.get("channels"): aud["channels"] = want["channels"]; r = [x for x in r if x[3] == want["channels"]]
+    if want.get("rate"): aud["rates"] = [want["rate"]]; r = [x for x in r if x[1] == want["rate"]]
+    aud["versions"] = [] if len(want) == 2 else audio.versions(aud, r)
+    if r and r[0][4] < .012:
+        aud["channels"] = r[0][3]
+        return r[0][1], audio.exact_fps(sizes, aud, r[0][1], r[0][2])
+    rep["uncertain"].append("sound rate and picture rate: the sound between the pictures fits no common pair")
+    return None, None
+
+def sound_versions(aud, rate, outdir, rep):
+    """Raw sound says nothing about its speed, so write what else it could be for a person to compare by ear."""
+    more = [v for v in aud.get("versions", []) if v != (rate, aud["channels"])]
+    if not more: return
+    d = os.path.join(outdir, "sound_versions"); os.makedirs(d, exist_ok=True); shown = []
+    for r, c in [(rate, aud["channels"]), *more]:
+        f = os.path.join(d, f"{r}Hz_{c}ch.wav"); mux.wav(f, pcm_of(aud | dict(channels=c), r)[:, :r * 20], r); shown.append(dict(file=f, rate=r, channels=c))
+    rep.setdefault("choices", {})["sound"] = shown
+    rep["uncertain"].append(f"raw sound taken as {rate} Hz, {aud['channels']} ch: compare the files in sound_versions, then use --set rate=... --set channels=...")
+
+def spread(at, gaps, n):
+    """Sound bytes in front of each of n pictures."""
+    v = [0] * (n + 1)
+    for i, g in zip(at, gaps):
+        if len(g) >= 256: v[min(i, n)] += len(g)
+    return v[:n]
 
 def choices(cfg, pics, field, opts, path):
     """One picture per possible setting, for a person to judge. Returns the settings shown."""
@@ -39,13 +69,30 @@ def camera(data):
 def avi(data, outdir, rep, say):
     """AVI chunks name their own type; JPEG frames need no other header."""
     ch = probes.avi_chunks(data)
-    jpg = [b for t, b in ch if t in (b"dc", b"db") and b[:2] == b"\xff\xd8"]
-    snd = [b for t, b in ch if t == b"wb"]
+    jpg, snd, at = [], [], []
+    for t, b in ch:
+        if t in (b"dc", b"db") and b[:2] == b"\xff\xd8": jpg.append(b)
+        elif t == b"wb": snd.append(b); at.append(len(jpg))
+    return jpegs(jpg, snd, at, outdir, rep, say)
+
+def jpeg_stream(data, outdir, rep, say):
+    """JPEG pictures lying between other things, as in MOV files."""
+    jpg, gaps, at, p = [], [], [], 0
+    for m in re.finditer(rb"\xff\xd8\xff[\xdb\xe0\xe1\xc0\xc4\xfe]", data):
+        if m.start() < p or not (e := probes.jpeg_end(data, m.start())): continue
+        if m.start() > p: gaps.append(data[p:m.start()]); at.append(len(jpg))
+        jpg.append(data[m.start():e]); p = e
+    if data[p:]: gaps.append(data[p:]); at.append(len(jpg))
+    return jpegs(jpg, gaps, at, outdir, rep, say)
+
+def jpegs(jpg, snd, at, outdir, rep, say):
     if len(jpg) < 3: return False
-    aud, fps, more = audio.find_pcm([b"".join(snd)]) if snd else None, 25, []
+    aud, fps, more = audio.find_aac(snd) or audio.find_pcm(snd) if snd else None, 25, []
     if aud:
-        r = audio.rates(sum(map(len, aud["runs"])) / 2 / aud["channels"], len(jpg), aud["rates"])[0]
-        _, rate, fps, _ = r
+        rate = f = None
+        if aud["codec"] != "aac": rate, f = settle_sound(aud, spread(at, snd, len(jpg)), rep)
+        if not rate: _, rate, f, _ = audio.rates(pcm_of(aud, aud["rates"][0]).shape[1], len(jpg), aud["rates"])[0]
+        fps = f; sound_versions(aud, rate, outdir, rep)
         f = os.path.join(outdir, "audio.wav"); mux.wav(f, pcm_of(aud, rate), rate); more = ["-i", f, "-c:a", "copy"]
         rep["audio"] = dict(codec=aud["codec"], channels=aud["channels"], rate=rate)
     else: rep["uncertain"].append("frame rate assumed 25: no audio to compare with")
@@ -63,17 +110,18 @@ def prores(data, outdir, rep, say):
     kind = max(set(k := [(u[2][16:20], u[2][20] >> 6) for u in us]), key=k.count)
     us = [u for u, x in zip(us, k) if x == kind]
     info, code = tracks.prores_info(us[0][2])
-    gaps, p = [], 0
-    for a, b, _ in [*us, (len(data), 0, 0)]:
-        if a > p: gaps.append(data[p:a])
+    gaps, at, p = [], [], 0
+    for i, (a, b, _) in enumerate([*us, (len(data), 0, 0)]):
+        if a > p: gaps.append(data[p:a]); at.append(i)
         p = b
     fps, snd = tracks.FRAME_RATES.get(code), audio.find_aac(gaps) or audio.find_pcm(gaps)
     more = []
     if snd:
-        rate = snd["rates"][0]
-        r = audio.rates(pcm_of(snd, rate).shape[1], len(us), snd["rates"])
-        rate = r[0][1]
-        if fps is None: fps = r[0][2]
+        rate = f = None
+        if snd["codec"] != "aac": rate, f = settle_sound(snd, spread(at, gaps, len(us)), rep)
+        if not rate: _, rate, f, _ = audio.rates(pcm_of(snd, snd["rates"][0]).shape[1], len(us), snd["rates"])[0]
+        if fps is None: fps = f
+        sound_versions(snd, rate, outdir, rep)
         f = os.path.join(outdir, "audio.wav"); mux.wav(f, pcm_of(snd, rate), rate); more = [f]
         rep["audio"] = dict(codec=snd["codec"], channels=snd["channels"], rate=rate)
     if fps is None: fps = 25; rep["uncertain"].append("frame rate assumed 25: neither stored in the frames nor any audio to compare with")
@@ -172,6 +220,7 @@ def recover(path, outdir, say=print):
     names = [n for s, n, *_ in found if s > .2]
     if "ProRes" in names and prores(data, outdir, rep, say) or "Matroska/WebM blocks" in names and matroska(data, outdir, rep, say):
         return finish(rep, outdir, t0, say)
+    if "MJPEG" in names and found[0][1] == "MJPEG" and jpeg_stream(data, outdir, rep, say): return finish(rep, outdir, t0, say)
     direct = next((x for x in found if x[0] > .8 and x[2] and x[2] != "avi-chunks"), None)
     if direct:                                           # self-describing: ffmpeg only needs telling what it is
         share, name, fmt, *where = direct
@@ -187,6 +236,8 @@ def recover(path, outdir, say=print):
             return finish(rep, outdir, t0, say)
         rep["error"] = r.stderr[-300:]; say(f"{name} could not be extracted, searching deeper")
     units = nal.length_prefixed(data)
+    if any(audio.sounds(u[2]) for u in units):           # raw sound can look like tiny units, which then hide real ones
+        units = nal.length_prefixed(data, drop=audio.sounds)
     pics = search.pictures([u for _, _, u in units])
     cover = sum(e - p for p, e, _ in units) / max(1, len(data))
     say(f"H.264 units: {len(units)}, {len(pics)} pictures, {cover:.0%} of the data")
@@ -247,7 +298,9 @@ def recover(path, outdir, say=print):
         rate = 44100 if 44100 in aud["rates"] and not sols else aud["rates"][0]
         pcm = pcm_of(aud, rate)
         if sols:
-            if "counts" in aud and every > 30:
+            exact = settle_sound(aud, spread(at, gaps, every), rep) if aud["codec"] != "aac" else (None, None)
+            if exact[0]: r = [(0, *exact, 0)]
+            elif "counts" in aud and every > 30:
                 total, points = 0, []
                 for n, k in zip(at, aud["counts"]): total += k; points.append((n, total))
                 r = [(x[0], x[1], x[2], 0 if x[0] < 6 else 1) for x in audio.staircase(points, aud["rates"])[:4]]
@@ -257,7 +310,7 @@ def recover(path, outdir, say=print):
                 _, rate, fps, _ = r[0]
                 pcm = pcm_of(aud, rate)[:, round(first / fps * rate):]      # sound before the first usable picture
                 if r[0][3] > .008: rep["uncertain"].append(f"{rate} Hz at {float(fps):.3f} fps fits only roughly, data is missing")
-                rep["rate_candidates"] = [dict(rate=x[1], fps=round(x[2], 3), score=round(x[0], 3)) for x in r]
+                if len(r) > 1: rep["rate_candidates"] = [dict(rate=x[1], fps=round(x[2], 3), score=round(x[0], 3)) for x in r]
             elif "counts" in aud and every > 30 and (near := audio.roughly(points, aud["rates"])) and near[0] < .1:
                 _, rate, fps = near; pcm = pcm_of(aud, rate)[:, round(first / fps * rate):]
                 rep["uncertain"].append(f"variable frame rate, about {fps} fps with {rate} Hz sound: check the pitch")
@@ -266,6 +319,8 @@ def recover(path, outdir, say=print):
         rep["audio"] = dict(codec=aud["codec"], channels=aud["channels"], rate=rate, samples=pcm.shape[1], clean=round(aud["clean"], 3))
         say(f"LOCKED {aud['codec']} {rate} Hz, {aud['channels']} ch, {aud['clean']:.0%} of the other data")
         f = os.path.join(outdir, "audio.wav"); mux.wav(f, pcm, rate); rep["outputs"].append(f)
+        if aud["codec"] != "aac" and not sols: aud["versions"] = audio.versions(aud, [])
+        sound_versions(aud, rate, outdir, rep)
     if sols:
         if not aud:
             if cfg.fmt == "hevc" and cfg.apple(): fps = 30
