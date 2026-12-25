@@ -1,0 +1,291 @@
+"""python -m vrecover FILE [-o DIR]: recover media from bytes whose container is broken or missing."""
+import argparse, json, os, re, subprocess, sys, time
+import av.logging
+import numpy as np
+from concurrent.futures import ThreadPoolExecutor
+from . import audio, hevc, infer, mux, nal, probes, search, tracks, visual
+
+CHOSEN = {}                                              # settings the user decided
+
+def decide(cfg):
+    return cfg.with_(**{k: v for k, v in CHOSEN.items() if hasattr(cfg, k)})
+
+def pcm_of(a, rate):
+    if a["codec"] == "aac":
+        x = np.concatenate(audio.aac(a["runs"], rate, a["channels"]), axis=1)
+        return (np.clip(x, -1, 1) * 32767).astype(np.int16)
+    k = (3 if "24" in a["codec"] else 2) * a["channels"]
+    d = b"".join(r[:len(r) // k * k] for r in a["runs"])
+    return audio.pcm16(d, a["codec"]).reshape(-1, a["channels"]).T
+
+def choices(cfg, pics, field, opts, path):
+    """One picture per possible setting, for a person to judge. Returns the settings shown."""
+    tiles, shown = [], []
+    for v in opts:
+        im = cfg.with_(**{field: v}).judge(pics, keep=True).images
+        if not im: continue
+        t = im[-1].to_ndarray(format="rgb24"); s = max(1, t.shape[1] // 480)
+        t = t[::s, ::s]
+        if not tiles or t.shape == tiles[0].shape: tiles.append(t); shown.append(v)
+    if len(tiles) < 2: return []
+    while len(tiles) % 2: tiles.append(np.zeros_like(tiles[0]))
+    mux.png(path, np.vstack([np.hstack(tiles[i:i + 2]) for i in range(0, len(tiles), 2)]))
+    return shown
+
+def camera(data):
+    m = re.search(rb"DVNMc\x01(..)", data, re.S)
+    return data[m.end():m.end() + int.from_bytes(m[1], "big")].decode("latin1").strip("\0 ") if m else None
+
+def avi(data, outdir, rep, say):
+    """AVI chunks name their own type; JPEG frames need no other header."""
+    ch = probes.avi_chunks(data)
+    jpg = [b for t, b in ch if t in (b"dc", b"db") and b[:2] == b"\xff\xd8"]
+    snd = [b for t, b in ch if t == b"wb"]
+    if len(jpg) < 3: return False
+    aud, fps, more = audio.find_pcm([b"".join(snd)]) if snd else None, 25, []
+    if aud:
+        r = audio.rates(sum(map(len, aud["runs"])) / 2 / aud["channels"], len(jpg), aud["rates"])[0]
+        _, rate, fps, _ = r
+        f = os.path.join(outdir, "audio.wav"); mux.wav(f, pcm_of(aud, rate), rate); more = ["-i", f, "-c:a", "copy"]
+        rep["audio"] = dict(codec=aud["codec"], channels=aud["channels"], rate=rate)
+    else: rep["uncertain"].append("frame rate assumed 25: no audio to compare with")
+    raw, out = os.path.join(outdir, "frames.mjpeg"), os.path.join(outdir, "recovered.mkv")
+    open(raw, "wb").write(b"".join(jpg))
+    r = subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "mjpeg", "-framerate", str(fps), "-i", raw, *more, "-c:v", "copy", out], capture_output=True, text=True)
+    os.remove(raw)
+    if r.returncode: rep["error"] = r.stderr[-300:]; return False
+    rep["video"] = dict(codec="mjpeg", pictures=len(jpg), fps=round(float(fps), 3)); rep["status"] = "recovered"; rep["outputs"] = [out]
+    return True
+
+def prores(data, outdir, rep, say):
+    us = tracks.prores_units(data)
+    if len(us) < 2: return False
+    kind = max(set(k := [(u[2][16:20], u[2][20] >> 6) for u in us]), key=k.count)
+    us = [u for u, x in zip(us, k) if x == kind]
+    info, code = tracks.prores_info(us[0][2])
+    gaps, p = [], 0
+    for a, b, _ in [*us, (len(data), 0, 0)]:
+        if a > p: gaps.append(data[p:a])
+        p = b
+    fps, snd = tracks.FRAME_RATES.get(code), audio.find_aac(gaps) or audio.find_pcm(gaps)
+    more = []
+    if snd:
+        rate = snd["rates"][0]
+        r = audio.rates(pcm_of(snd, rate).shape[1], len(us), snd["rates"])
+        rate = r[0][1]
+        if fps is None: fps = r[0][2]
+        f = os.path.join(outdir, "audio.wav"); mux.wav(f, pcm_of(snd, rate), rate); more = [f]
+        rep["audio"] = dict(codec=snd["codec"], channels=snd["channels"], rate=rate)
+    if fps is None: fps = 25; rep["uncertain"].append("frame rate assumed 25: neither stored in the frames nor any audio to compare with")
+    out = os.path.join(outdir, "recovered.mov")
+    v = tracks.Track("prores", [(u[2], i / fps, True) for i, u in enumerate(us)], **info)
+    tracks.write(out, [v])
+    if more: join(out, more[0])
+    rep["video"] = dict(codec="prores", width=info["width"], height=info["height"], pictures=len(us), fps=round(float(fps), 3))
+    rep["status"], rep["outputs"] = "recovered", [out]
+    say(f"LOCKED ProRes {info['width']}x{info['height']}, {len(us)} pictures")
+    return True
+
+def join(video, sound):
+    tmp = video + ".tmp.mov"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", video, "-i", sound, "-c", "copy", tmp], check=True)
+    os.replace(tmp, video)
+
+def matroska(data, outdir, rep, say):
+    found, _ = tracks.matroska_blocks(data)
+    good = []
+    for n, ps in sorted(found.items()):
+        if len(ps) < 8: continue
+        t = tracks.identify(ps)
+        if t: good.append(t); say(f"LOCKED track {n}: {t.codec} {t.kw}, {len(t.packets)} packets")
+        else: rep["uncertain"].append(f"track {n} ({len(ps)} packets) " + ("looks like VP9, but no keyframe survived to start from" if sum(p[0][:1] >= b"\x80" and p[0][0] >> 6 == 2 for p in ps) > .95 * len(ps) else "could not be identified"))
+    if not good: return False
+    t0 = min(p[1] for t in good for p in t.packets)
+    for t in good: t.packets = [(b, (ms - t0) / 1000, k) for b, ms, k in t.packets]
+    out = os.path.join(outdir, "recovered.mkv"); tracks.write(out, good)
+    v = next((t for t in good if "width" in t.kw), None); a = next((t for t in good if "rate" in t.kw), None)
+    if v:
+        s = sorted(p[1] for p in v.packets); fps = (len(s) - 1) / max(.001, s[-1] - s[0])
+        rep["video"] = dict(codec=v.codec, width=v.kw["width"], height=v.kw["height"], pictures=len(s), fps=round(fps, 3))
+    if a: rep["audio"] = dict(codec=a.codec, channels=a.kw["channels"], rate=a.kw["rate"])
+    rep["status"], rep["outputs"] = "recovered", [out]
+    return True
+
+def hevc_video(data, units, outdir, rep, say):
+    size = len(data)
+    vcl = [u for _, _, u in units if hevc.kind(u) < 32]
+    say(f"HEVC units: {len(units)}, {len(vcl)} slices, {sum(e - p for p, e, _ in units) / size:.0%} of the data")
+    if len(vcl) < 3: return None
+    # rare units may have been skipped, so look for anything that could be a keyframe before giving up
+    if not any(hevc.kind(u) in hevc.IRAP for u in vcl) and len(nal.fill(data, units, nal.HEVC, lambda u: hevc.kind(u) in hevc.IRAP and u[2] >= 128 and len(u) > 1500)) == len(units):
+        rep["uncertain"].append("HEVC pictures found, but no keyframe survived: the others only describe changes and cannot be shown"); return None
+    sols = hevc.solve(vcl, lambda m: say("  " + m))
+    if not sols: rep["uncertain"].append("HEVC slices found, but no settings read them to the end"); return None
+    cfg, ev = hevc.refine(sols, vcl)
+    more = nal.fill(data, units, nal.HEVC, lambda u: cfg.intact(u) == 1)
+    if len(more) > len(units): say(f"  {len(more) - len(units)} more slices found by reading the gaps with these settings")
+    units = more; vcl = [u for _, _, u in units if hevc.kind(u) < 32]
+    with ThreadPoolExecutor(8) as ex: whole = dict(zip(map(id, vcl), ex.map(cfg.intact, vcl)))
+    units = [u for u in units if whole.get(id(u[2]), 1) > .1]        # the rest is not from this stream
+    pics = []
+    for _, _, u in units:
+        if hevc.kind(u) >= 32: continue
+        if cfg.starts(u): pics.append([])
+        if pics: pics[-1].append(u)
+    hurt = sum(any(whole[id(u)] < 1 for u in p) for p in pics)
+    first = next((i for i, p in enumerate(pics) if cfg.key(p)), 0)
+    every, pics = len(pics), pics[first:]
+    while len(pics) > 1 and hevc.kind(pics[1][0]) in (8, 9): del pics[1]; first += 1      # refer to pictures before the first keyframe
+    cfg, pics, lists = hevc.explicit(cfg, pics, lambda m: say("  " + m))
+    if lists:
+        rep["reference_lists"] = lists; close = [k for k, r in lists.items() if not isinstance(r[0][0], str) and r[1][0] < 1.04 * r[0][0]]
+        if close: rep["uncertain"].append(f"{len(close)} of the reference lists lost with the header were a close call, some pictures may show wrong blocks")
+    rng = visual.full_range(cfg, pics)
+    if cfg.apple() and cfg.bit_depth > 8:
+        rng = False; cfg = cfg.with_(hdr=1); rep["uncertain"].append("10-bit from an Apple device: HDR (HLG, BT.2020) assumed")      # its limited range overshoots a little
+    if rng is None: rng = False; rep["uncertain"].append("limited brightness range assumed, the pictures fit both")
+    cfg, vis = visual.settle(cfg.with_(full_range=int(rng)), pics)
+    cfg = decide(cfg)
+    w, h = cfg.width - cfg.crop_right, cfg.height - cfg.crop_bottom
+    rep["video"] = dict(codec="hevc", width=w, height=h, bit_depth=cfg.bit_depth, pictures=len(pics), damaged=hurt, evidence=ev, config={k: v for k, v in cfg.__dict__.items() if k != "seen"})
+    say(f"LOCKED HEVC {w}x{h} {cfg.bit_depth} bit: {ev['exact']} test slices end on their last bit, {hurt} of {every} pictures damaged")
+    if cfg.crop_right or cfg.crop_bottom: rep["uncertain"].append(f"cropping to {w}x{h} is a guess from common sizes")
+    if not vis: rep["uncertain"].append("colour strength could not be checked (needs two keyframes)")
+    for k, r in vis.items():
+        if r[1][0] - r[0][0] < .1: rep["uncertain"].append(f"{k}={r[0][1]}, runner-up {r[1][1]}")
+    f = os.path.join(outdir, "colour_choices.png"); opts = [v for _, v in vis["chroma_qp"][:4]] if vis else [0, -2, 2, -4]
+    shown = choices(cfg, pics[:30], "chroma_qp", opts, f)
+    if shown: rep["choices"] = dict(chroma_qp=dict(file=f, order="left-right, top-bottom", values=shown))
+    return cfg, units, pics, every, first
+
+def recover(path, outdir, say=print):
+    av.logging.set_level(av.logging.INFO); av.logging.set_skip_repeated(False)
+    t0 = time.time()
+    data = open(path, "rb").read()
+    os.makedirs(outdir, exist_ok=True)
+    rep = dict(file=path, bytes=len(data), uncertain=[], outputs=[])
+    found = probes.probe(data)
+    rep["formats"] = [dict(share=round(s, 3), name=n) for s, n, *_ in found]
+    for f in rep["formats"][:4]: say(f"signature: {f['name']}  {f['share']:.0%}")
+    if found and found[0][0] > .8 and found[0][2] == "avi-chunks" and avi(data, outdir, rep, say):
+        return finish(rep, outdir, t0, say)
+    names = [n for s, n, *_ in found if s > .2]
+    if "ProRes" in names and prores(data, outdir, rep, say) or "Matroska/WebM blocks" in names and matroska(data, outdir, rep, say):
+        return finish(rep, outdir, t0, say)
+    direct = next((x for x in found if x[0] > .8 and x[2] and x[2] != "avi-chunks"), None)
+    if direct:                                           # self-describing: ffmpeg only needs telling what it is
+        share, name, fmt, *where = direct
+        if where and fmt != "flac":
+            path = os.path.join(outdir, "extract." + fmt); open(path, "wb").write(data[where[0]:where[1]])
+        if fmt == "flac":
+            path = os.path.join(outdir, "repaired.flac"); open(path, "wb").write(probes.flac_file(data[where[0]:where[1]] if where else data))
+        out = os.path.join(outdir, "recovered.mkv")
+        r = subprocess.run(["ffmpeg", "-v", "error", "-y", "-fflags", "+genpts", "-f", fmt, "-i", path, "-map", "0:v?", "-map", "0:a?", "-c", "copy", out], capture_output=True, text=True)
+        ok = r.returncode == 0 and os.path.getsize(out) > 1000
+        if ok:
+            rep["status"] = "recovered"; rep["outputs"].append(out)
+            return finish(rep, outdir, t0, say)
+        rep["error"] = r.stderr[-300:]; say(f"{name} could not be extracted, searching deeper")
+    units = nal.length_prefixed(data)
+    pics = search.pictures([u for _, _, u in units])
+    cover = sum(e - p for p, e, _ in units) / max(1, len(data))
+    say(f"H.264 units: {len(units)}, {len(pics)} pictures, {cover:.0%} of the data")
+    looks_hevc = any("HEVC" in n for n in names)
+    sols = search.solve([n for p in pics for n in p], lambda m: say("  " + m)) if len(pics) > 2 and cover > .05 and not looks_hevc else []
+    cfg = None
+    if not sols:                                         # a few chance matches can seem to cover a lot, so always look
+        hu = nal.annexb(data) if "HEVC (start codes)" in names else nal.length_prefixed(data, nal.HEVC)
+        got = hevc_video(data, hu, outdir, rep, say)
+        if got: cfg, units, pics, every, first = got; sols = [cfg]
+    if sols and not cfg:
+        cfg, ev = sols[0]
+        more = nal.fill(data, units, nal.AVC, lambda u: infer.readable(u, cfg))
+        more = infer.missing(units, more, cfg)
+        if len(more) > len(units): say(f"  {len(more) - len(units)} more slices found in the gaps"); units = more; pics = search.pictures([u for _, _, u in units])
+        kept = {id(p[0]) for p in infer.consistent(pics, cfg)}
+        lost = {id(p[0]) for p in pics} - kept
+        units = [u for u in units if id(u[2]) not in lost]
+        pics = [p for p in pics if id(p[0]) in kept]
+        rng, cam = visual.full_range(cfg, pics), camera(data)
+        if cam: rep["camera"] = cam; say(f"camera: {cam}")
+        if rng is None:
+            rng = bool(cam)                              # GoPro telemetry: these cameras record full range
+            rep["uncertain"].append(f"{'full' if rng else 'limited'} brightness range assumed, the pictures fit both")
+        cfg = cfg.with_(full_range=int(rng))
+        first = next(i for i, p in enumerate(pics) if p[0][0] & 31 == 5 or not any(q[0][0] & 31 == 5 for q in pics))
+        every, pics = len(pics), pics[first:]
+        fits = search.references(cfg, pics, ev["nref0_clean"])
+        if fits and cfg.nref0 not in fits: cfg = cfg.with_(nref0=min(fits))
+        cfg, vis = visual.settle(cfg, pics, fits)
+        guess = None if vis or cfg.cabac else visual.contrast(cfg, pics)
+        if guess: cfg = cfg.with_(init_qp=guess)
+        cfg = decide(cfg)
+        x264 = cfg.weighted_pred or cfg.chroma_qp == -2
+        if not cfg.weighted_bipred and x264: cfg = cfg.with_(weighted_bipred=2)
+        cfg = search.display_crop(cfg)
+        w, h = cfg.width_mbs * 16 - cfg.crop_right, cfg.height_mbs * 16 - cfg.crop_bottom
+        rep["video"] = dict(codec="h264", width=w, height=h, pictures=len(pics), evidence=ev, config=cfg.__dict__, alternatives=len(sols) - 1)
+        say(f"LOCKED H.264 {w}x{h}: {ev['test_frames']} test frames, {ev['bad_frames']} bad")
+        if cfg.crop_right or cfg.crop_bottom: rep["uncertain"].append(f"cropping to {w}x{h} is a guess from common sizes")
+        if not vis: rep["uncertain"].append("colour strength" + ("" if cfg.cabac else " and brightness/contrast") + " could not be checked (needs two keyframes)")
+        for k, r in vis.items():
+            if r[1][0] - r[0][0] < .35: rep["uncertain"].append(f"{k}={r[0][1]}, runner-up {r[1][1]}")
+        ask = {"chroma_qp": [v for _, v in vis["chroma_qp"][:4]]} if vis else {"chroma_qp": [0, -2, 2, -4]}
+        if not cfg.cabac: ask["init_qp"] = [v for _, v in vis["init_qp"][:4]] if vis else [guess + d for d in (0, 1, -1, 2, -2, -3)] if guess else [20, 23, 26, 29, 32, 35]
+        for field, opts in ask.items():
+            f = os.path.join(outdir, {"chroma_qp": "colour_choices.png", "init_qp": "contrast_choices.png"}[field])
+            shown = choices(cfg, pics[:30], field, opts, f)
+            if shown: rep.setdefault("choices", {})[field] = dict(file=f, order="left-right, top-bottom", values=shown)
+    gaps, at, p, seen = [], [], 0, 0
+    for a, b, u in [*(units if sols else []), (len(data), 0, b"\0\0")]:
+        if a > p: gaps.append(data[p:a]); at.append(seen)
+        p = b; seen += bool(cfg and len(u) > 2 and cfg.starts(u))
+    claimed = found and found[0][0] > .5 and not sols
+    aud = None if claimed else audio.find_aac(gaps) or audio.find_pcm(gaps)
+    fps, rate, pcm = 25, None, None
+    if aud:
+        rate = 44100 if 44100 in aud["rates"] and not sols else aud["rates"][0]
+        pcm = pcm_of(aud, rate)
+        if sols:
+            if "counts" in aud and every > 30:
+                total, points = 0, []
+                for n, k in zip(at, aud["counts"]): total += k; points.append((n, total))
+                r = [(x[0], x[1], x[2], 0 if x[0] < 6 else 1) for x in audio.staircase(points, aud["rates"])[:4]]
+                if r[1][0] - r[0][0] < .1: rep["uncertain"].append(f"{r[0][1]} Hz at {float(r[0][2]):.3f} fps, runner-up {r[1][1]} Hz at {float(r[1][2]):.3f}")
+            else: r = audio.rates(pcm.shape[1], every, aud["rates"])
+            if r[0][3] < .02:
+                _, rate, fps, _ = r[0]
+                pcm = pcm_of(aud, rate)[:, round(first / fps * rate):]      # sound before the first usable picture
+                if r[0][3] > .008: rep["uncertain"].append(f"{rate} Hz at {float(fps):.3f} fps fits only roughly, data is missing")
+                rep["rate_candidates"] = [dict(rate=x[1], fps=round(x[2], 3), score=round(x[0], 3)) for x in r]
+            elif "counts" in aud and every > 30 and (near := audio.roughly(points, aud["rates"])) and near[0] < .1:
+                _, rate, fps = near; pcm = pcm_of(aud, rate)[:, round(first / fps * rate):]
+                rep["uncertain"].append(f"variable frame rate, about {fps} fps with {rate} Hz sound: check the pitch")
+            else: rep["uncertain"].append("frame rate and sample rate: durations fit no common pair")
+        else: rep["uncertain"].append(f"sample rate {rate}, could be any of {aud['rates']}: listen for pitch")
+        rep["audio"] = dict(codec=aud["codec"], channels=aud["channels"], rate=rate, samples=pcm.shape[1], clean=round(aud["clean"], 3))
+        say(f"LOCKED {aud['codec']} {rate} Hz, {aud['channels']} ch, {aud['clean']:.0%} of the other data")
+        f = os.path.join(outdir, "audio.wav"); mux.wav(f, pcm, rate); rep["outputs"].append(f)
+    if sols:
+        if not aud:
+            if cfg.fmt == "hevc" and cfg.apple(): fps = 30
+            rep["uncertain"].append(f"frame rate assumed {fps}: no audio to compare with")
+        rep["video"]["fps"] = round(float(fps), 3)
+        f = os.path.join(outdir, "recovered.mkv"); mux.write(f, cfg, pics, fps, pcm, rate or 0); rep["outputs"].insert(0, f)
+    rep["status"] = "recovered" if sols or aud else "identified only" if found else "nothing found"
+    return finish(rep, outdir, t0, say)
+
+def finish(rep, outdir, t0, say):
+    rep["seconds"] = round(time.time() - t0, 1)
+    json.dump(rep, open(os.path.join(outdir, "report.json"), "w"), indent=1, default=float)
+    for u in rep["uncertain"]: say("? " + u)
+    say(f"{rep['status']} in {rep['seconds']}s  " + "  ".join(rep["outputs"]))
+    return rep
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("file"); ap.add_argument("-o", "--out")
+    ap.add_argument("--set", action="append", default=[], metavar="NAME=VALUE", help="use this value instead of judging it, e.g. init_qp=23 or chroma_qp=-2 as offered in the *_choices.png files")
+    a = ap.parse_args()
+    CHOSEN.update((k, int(v)) for k, v in (x.split("=") for x in a.set))
+    recover(a.file, a.out or os.path.join("out", os.path.splitext(os.path.basename(a.file))[0]))
