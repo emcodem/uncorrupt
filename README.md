@@ -46,3 +46,6 @@ In-band parameter sets are currently ignored on purpose, so tests cannot cheat.
     .venv\Scripts\python tests\get_cameras.py      # real GoPro, iPhone, iPad and Pixel HEVC recordings (about 370 MB)
     .venv\Scripts\python tests\camera.py [names]   # those, cut at 80%, compared picture by picture
     .venv\Scripts\python tests\matrix.py [file] [fault]   # 11 kinds of damage on every file
+
+## License
+GPL-2.0-or-later, see `LICENSE`.
