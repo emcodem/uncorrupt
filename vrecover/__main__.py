@@ -3,7 +3,7 @@ import argparse, json, os, re, subprocess, sys, time
 import av.logging
 import numpy as np
 from concurrent.futures import ThreadPoolExecutor
-from . import audio, h263, hevc, infer, known, mpeg4, mux, nal, probes, reference, search, tracks, transfer, visual
+from . import audio, gopro, h263, hevc, infer, known, mpeg4, mux, nal, probes, reference, search, tracks, transfer, visual
 
 CHOSEN = {}                                              # settings the user decided
 LIKE = None                                              # a working file of the same kind, if there is one
@@ -320,8 +320,12 @@ def recover(path, outdir, say=print):
             rep["status"] = "recovered"; rep["outputs"].append(out)
             return finish(rep, outdir, t0, say)
         rep["error"] = r.stderr[-300:]; say(f"{name} could not be extracted, searching deeper")
-    units = nal.length_prefixed(data)
-    if any(audio.sounds(u[2]) for u in units):           # raw sound can look like tiny units, which then hide real ones
+    gp = gopro.Layout(data)
+    if gp:
+        n = sum(x[2] - x[1] for x in gp.all) / len(data); say(f"GoPro labels: {len(gp.video)} pictures, {len(gp.sound)} pieces of sound, {n:.0%} of the data"); rep["labels"] = "gopro"
+        if gp.telemetry: f = os.path.join(outdir, "telemetry.gpmf"); open(f, "wb").write(gp.telemetry); rep["outputs"].append(f)
+    units = gp.units(data, nal.AVC) if gp else nal.length_prefixed(data)
+    if not gp and any(audio.sounds(u[2]) for u in units):           # raw sound can look like tiny units, which then hide real ones
         units = nal.length_prefixed(data, drop=audio.sounds)
     between = [data[a[1]:b[0]] for a, b in zip(units, units[1:]) if b[0] > a[1]]
     if between and audio.find_alac(between): units = [u for u in units if not audio.in_alac(data, u[0])]      # only where that sound is present
@@ -338,7 +342,7 @@ def recover(path, outdir, say=print):
     else: label = "from the reference file"
     cfg = None
     if not sols:                                         # a few chance matches can seem to cover a lot, so always look
-        hu = nal.annexb(data) if "HEVC (start codes)" in names else nal.length_prefixed(data, nal.HEVC)
+        hu = nal.annexb(data) if "HEVC (start codes)" in names else gp.units(data, nal.HEVC) if gp else nal.length_prefixed(data, nal.HEVC)
         got = hevc_video(data, hu, outdir, rep, say)
         if got: cfg, units, pics, every, first = got; sols = [cfg]
     if sols and not cfg:
@@ -390,6 +394,7 @@ def recover(path, outdir, say=print):
     for a, b, u in [*(units if sols else []), (len(data), 0, b"\0\0")]:
         if a > p: gaps.append(data[p:a]); at.append(seen)
         p = b; seen += bool(cfg and len(u) > 2 and cfg.starts(u))
+    if gp and sols: gaps, at = gp.gaps(data, [a for a, _, u in units if len(u) > 2 and cfg.starts(u)])
     claimed = found and found[0][0] > .5 and not sols
     aud = None if claimed else find_sound(gaps, rep)
     fps, rate, pcm = 25, None, None
@@ -399,6 +404,7 @@ def recover(path, outdir, say=print):
         if sols:
             exact = settle_sound(aud, spread(at, gaps, every), rep) if aud["codec"].startswith("pcm") else (None, None)
             if exact[0]: r = [(0, *exact, 0)]
+            elif gp and 48000 in aud["rates"] and (f := gp.fps()): r = [(0, 48000, f, 0)]      # this make always records 48 kHz
             elif "counts" in aud and every > 30:
                 total, points = 0, []
                 for n, k in zip(at, aud["counts"]): total += k; points.append((n, total))

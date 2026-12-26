@@ -54,6 +54,9 @@ In-band parameter sets are currently ignored on purpose, so tests cannot cheat.
 without complaint. The decoder says how many bits are left after each picture: that is the sound. H.263 states its size.
 Some old phones only number their pictures; then the sound stored between them is the clock.
 
+GoPro cameras label every sample with its type, size and duration (`gopro.py`). That gives the exact layout and frame rate
+even without the index, and the telemetry (GPS, motion) is saved unchanged as `telemetry.gpmf`.
+
 `known.py` holds tables of cameras that nobody could guess (Sony XAVC S), used only if the file bears that camera's marks.
 
 ## Tests
