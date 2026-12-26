@@ -120,7 +120,7 @@ def length_prefixed(data, codec=AVC, max_size=8 << 20, drop=None):
             i = bisect_left(order, e)
             after = best[order[i]] if i < len(order) else 0.0
             w = -8 + 10 * (e in starts) + 14 * min(1, 4 * chained[s] / total) + min(14, 2 * log2(seen[s] or 0.5))
-            w += min(40, (e - p) / 4096)                    # skipping it would leave that much unexplained
+            w += min(400 if e in starts else 40, (e - p) / 4096)                    # skipping it would leave that much unexplained
             if codec.vcl(s[0]) and not s[3]: w -= 4     # does not start a picture
             # a keyframe using the stream's own pps: rare signature, but ~1 in 2M by chance
             if pps is not None and codec.key(s[0]) and s[3] and s[2] == pps: w += 8 + max(0, min(14, 2 * log2(common[s])) - min(14, 2 * log2(seen[s] or 0.5)))

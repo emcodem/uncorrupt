@@ -41,6 +41,7 @@ class Config:
     fps: float = 0
     scaling: int = 0      # 1: the standard's default scaling matrices
     full_range: int = 0
+    more_pps: tuple = ()  # further ids in use, taken to mean the same settings
 
     def sps(c):
         w = BitWriter()
@@ -73,7 +74,7 @@ class Config:
         w.u(1, c.t8x8); w.u(1, 0); w.se(c.chroma_qp)
         return b"\x68" + w.rbsp()
 
-    def headers(c): return SC + c.sps() + SC + c.pps()
+    def headers(c): return SC + c.sps() + b"".join(SC + replace(c, pps_id=i).pps() for i in (c.pps_id, *c.more_pps))
     def with_(c, **k): return replace(c, **k)
     fmt = "h264"
     def complete(c, run):

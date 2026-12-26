@@ -60,7 +60,7 @@ def probe(data, limit=16 << 20):
     if total > 8 and not any(x[1] in ("MPEG-TS", "MPEG program stream") and x[0] > .3 for x in out):
         if codes[0xB3] and codes[0] and sum(codes[i] for i in range(1, 0xB0)) > .7 * total: out.append((.9, "MPEG-1/2 video", "mpegvideo"))
         elif sum(codes[i] for i in (0x65, 0x67, 0x68, 0x41, 0x61, 0x01, 0x06, 0x09, 0x21, 0x25, 0x27, 0x28)) > .9 * total: out.append((.9, "H.264 (start codes)", "h264"))
-        elif sum(codes[i] for i in (0x40, 0x42, 0x44, 0x26, 0x28, 0x2A, 0x02, 0, 0x4E, 0x46)) > .9 * total: out.append((.85, "HEVC (start codes)", "hevc"))
+        elif sum(codes[i] for i in (0x40, 0x42, 0x44, 0x26, 0x28, 0x2A, 0x02, 0, 0x4E, 0x46)) > .9 * total and len(re.findall(rb"\x00\x00\x01[^\x00\x01][\x01-\x07]|\x00\x00\x01[\x00\x02][\x01-\x07][\x80-\xff]", d)) > .5 * total: out.append((.85, "HEVC (start codes)", "hevc"))
     out.append((_hevc(a, d) / n, "HEVC (length-prefixed)", None))
     return sorted([x for x in out if x[0] > .1], reverse=True)
 

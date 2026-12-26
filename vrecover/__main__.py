@@ -3,7 +3,7 @@ import argparse, json, os, re, subprocess, sys, time
 import av.logging
 import numpy as np
 from concurrent.futures import ThreadPoolExecutor
-from . import audio, hevc, infer, mpeg4, mux, nal, probes, reference, search, tracks, visual
+from . import audio, h263, hevc, infer, known, mpeg4, mux, nal, probes, reference, search, tracks, transfer, visual
 
 CHOSEN = {}                                              # settings the user decided
 LIKE = None                                              # a working file of the same kind, if there is one
@@ -14,7 +14,7 @@ def find_sound(gaps, rep):
     if a and a["codec"].removeprefix("pcm_") in audio.PCM:
         runs = [g for g in gaps if len(g) >= 256]; v = [x for r in runs[::max(1, len(runs) // 24)] if (x := audio.rough(r[:24576], a["codec"][4:], a["channels"])) is not None]
         if runs and (not v or np.median(v) < .9): return dict(codec=a["codec"], channels=a["channels"], rates=[a["rate"]], clean=float(1 - np.median(v)) if v else 1, runs=runs)
-    got = audio.find_amr(gaps) or audio.find_alac(gaps) or audio.find_aac(gaps) or audio.find_pcm(gaps)
+    got = audio.find_phone(gaps) or audio.find_alac(gaps) or audio.find_aac(gaps) or audio.find_pcm(gaps)
     if a and got:
         if got["codec"] == a["codec"] and got["channels"] == a["channels"] and a["rate"] in got["rates"]: got["rates"] = [a["rate"]]
         else: rep["uncertain"].append(f"the sound differs from the reference file ({a['codec']} {a['rate']} Hz {a['channels']} ch)")
@@ -39,7 +39,7 @@ def decide(cfg):
     return cfg.with_(**{k: v for k, v in CHOSEN.items() if hasattr(cfg, k)})
 
 def pcm_of(a, rate):
-    if a["codec"] in ("alac", *audio.AMR): return audio.decoded(a)
+    if a["codec"] in ("alac", *audio.PHONE): return audio.decoded(a)
     if a["codec"] == "aac":
         x = np.concatenate(audio.aac(a["runs"], rate, a["channels"]), axis=1)
         return (np.clip(x, -1, 1) * 32767).astype(np.int16)
@@ -169,15 +169,15 @@ def join(video, sound):
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", video, "-i", sound, "-c", "copy", tmp], check=True)
     os.replace(tmp, video)
 
-def mpeg4_video(data, outdir, rep, say):
-    got = mpeg4.solve(data, lambda m: say("  " + m))
+def mpeg4_video(data, outdir, rep, say, kit=mpeg4):
+    got = kit.solve(data, lambda m: say("  " + m))
     if not got: return False
     cfg, vs, hs, _ = got; es = mpeg4.tails(data, vs, hs, cfg); gaps, at, bs, p = [], [], [], 0
     for i, ((a, b, _), e) in enumerate(zip(vs, es)):
         if a > p: gaps.append(data[p:a]); at.append(i)
         bs.append(data[a:a + e]); p = a + e
     if p < len(data): gaps.append(data[p:]); at.append(len(vs))
-    first = next(i for i, h in enumerate(hs) if h and h[0] == 0); ts = mpeg4.times(data, vs, hs, cfg.res)
+    first = next(i for i, h in enumerate(hs) if h and h[0] == 0); ts = kit.times(data, vs, hs, getattr(cfg, "res", None))
     use = [i for i in range(first, len(vs)) if hs[i] and hs[i][3]]
     while len(use) > 1 and hs[use[1]][0] == 2: del use[1]                # refer to a picture before the first keyframe
     step = np.diff(sorted(ts[i] for i in use)); fps = 1 / float(np.median(step))
@@ -194,13 +194,21 @@ def mpeg4_video(data, outdir, rep, say):
         pcm = pcm_of(snd, rate); f = os.path.join(outdir, "audio.wav"); mux.wav(f, pcm, rate); rep["outputs"].append(f)
         rep["audio"] = dict(codec=snd["codec"], channels=snd["channels"], rate=rate, samples=pcm.shape[1], clean=round(snd["clean"], 3)); sound = pcm[:, round(first / fps * rate):], rate
         say(f"LOCKED {snd['codec']} {rate} Hz, {snd['channels']} ch, {snd['clean']:.0%} of the other data"); sound_versions(snd, rate, outdir, rep)
-    show = mpeg4.CROP.get((cfg.width, cfg.height))
+    if snd and "counts" in snd and len(vs) > 20 and len(step) and (np.abs(step - np.median(step)) < 1e-3).mean() > .97:                 # some phones only number their pictures: then the sound between them is the clock
+        heard = np.cumsum([k * 1024 / rate for k in snd["counts"]]); pts = [(n, s) for n, s, k in zip(at, heard, snd["counts"]) if k]
+        if len(pts) > 4 and pts[-1][0] - pts[0][0] > .5 * len(vs):
+            n, s = np.array(pts, float).T; span = np.interp([n[0], n[-1] - 1], range(len(ts)), [t or 0 for t in ts])
+            if abs((s[-1] - s[0]) / max(.01, span[1] - span[0]) - 1) > .08:
+                per = (s[-1] - s[0]) / (n[-1] - n[0]); ts = [float(np.interp(i, n, s) + min(0, i - n[0]) * per + max(0, i - n[-1]) * per) for i in range(len(vs))]; fps = 1 / per
+                rep["uncertain"].append("the pictures carry no usable clock: their times are taken from the sound between them")
+    show = mpeg4.CROP.get((cfg.width, cfg.height)) if kit is mpeg4 else None
     if show: cfg = cfg.with_(width=show[0], height=show[1]); rep["uncertain"].append(f"cropping to {show[0]}x{show[1]} is a guess from common sizes")
     if not getattr(cfg, "sure", False): rep["uncertain"].append(f"quantiser type {cfg.mpeg_quant} was a close call: if colours or contrast drift, try the other with --set mpeg_quant={1 - cfg.mpeg_quant}")
-    cfg = decide(cfg); out = os.path.join(outdir, "recovered.mkv")
+    if kit is mpeg4: cfg = decide(cfg)
+    out = os.path.join(outdir, "recovered.mkv" if kit is mpeg4 else "recovered.mov")
     mpeg4.write(out, cfg, [bs[i] for i in use], [ts[i] for i in use], [hs[i] for i in use], fps, sound); rep["outputs"].insert(0, out)
-    rep["video"] = dict(codec="mpeg4", width=cfg.width, height=cfg.height, pictures=len(use), fps=round(fps, 3), config=cfg.__dict__); rep["status"] = "recovered"
-    say(f"LOCKED MPEG-4 {cfg.width}x{cfg.height}, {len(use)} pictures at {fps:.3f} fps")
+    rep["video"] = dict(codec=cfg.codec, width=cfg.width, height=cfg.height, pictures=len(use), fps=round(fps, 3), config=cfg.__dict__); rep["status"] = "recovered"
+    say(f"LOCKED {cfg.codec.upper()} {cfg.width}x{cfg.height}, {len(use)} pictures at {fps:.3f} fps")
     return True
 
 def matroska(data, outdir, rep, say):
@@ -283,6 +291,9 @@ def recover(path, outdir, say=print):
     data = open(path, "rb").read()
     os.makedirs(outdir, exist_ok=True)
     rep = dict(file=path, bytes=len(data), uncertain=[], outputs=[])
+    data, harm = transfer.undo(data)
+    if harm:
+        rep["uncertain"].append(harm); say("transfer damage found and undone"); path = os.path.join(outdir, "untransferred.bin"); open(path, "wb").write(data)
     found = probes.probe(data)
     rep["formats"] = [dict(share=round(s, 3), name=n) for s, n, *_ in found]
     for f in rep["formats"][:4]: say(f"signature: {f['name']}  {f['share']:.0%}")
@@ -294,6 +305,7 @@ def recover(path, outdir, say=print):
     if "MJPEG" in names and found[0][1] == "MJPEG" and jpeg_stream(data, outdir, rep, say): return finish(rep, outdir, t0, say)
     n = len(mpeg4.vops(data))                              # start codes of this kind: about one in 4 GB by chance
     if n >= 5 and n > len(data) >> 21 and "MPEG-4 ASP" not in names and mpeg4_video(data, outdir, rep, say): return finish(rep, outdir, t0, say)
+    if len(h263.START.findall(data)) > max(4, len(data) >> 18) and not any(x[0] > .5 for x in found) and mpeg4_video(data, outdir, rep, say, h263): return finish(rep, outdir, t0, say)
     direct = next((x for x in found if x[0] > .8 and x[2] and x[2] != "avi-chunks"), None)
     if direct:                                           # self-describing: ffmpeg only needs telling what it is
         share, name, fmt, *where = direct
@@ -316,10 +328,14 @@ def recover(path, outdir, say=print):
     pics = search.pictures([u for _, _, u in units])
     cover = sum(e - p for p, e, _ in units) / max(1, len(data))
     say(f"H.264 units: {len(units)}, {len(pics)} pictures, {cover:.0%} of the data")
-    looks_hevc = any("HEVC" in n for n in names)
+    looks_hevc = any("HEVC" in n for n in names) and not (len(pics) > 2 and cover > .6 and not any(n == "HEVC (length-prefixed)" for n in names))
     like = LIKE and len(pics) > 0 and LIKE.config("h264", [n for p in pics for n in p])
     if LIKE and LIKE.video and LIKE.video["codec"] == "h264": tell_fit(like, say)
     sols = [(like, dict(reference=True))] if like else search.solve([n for p in pics for n in p], lambda m: say("  " + m)) if len(pics) > 2 and cover > .05 and not looks_hevc else []
+    if sols and not like and (like := known.sony(data, sols[0][0], pics)):
+        say("  a Sony recording: using the scaling tables of this make"); sols = [(like, dict(reference=True))]; label = "with Sony's tables"
+        rep["uncertain"].append("Sony's scaling tables were taken from another model of this make")
+    else: label = "from the reference file"
     cfg = None
     if not sols:                                         # a few chance matches can seem to cover a lot, so always look
         hu = nal.annexb(data) if "HEVC (start codes)" in names else nal.length_prefixed(data, nal.HEVC)
@@ -345,7 +361,7 @@ def recover(path, outdir, say=print):
     if sols and like:
         cfg = decide(cfg); w, h = cfg.width_mbs * 16 - cfg.crop_right, cfg.height_mbs * 16 - cfg.crop_bottom
         rep["video"] = dict(codec="h264", width=w, height=h, pictures=len(pics), reference=True)
-        say(f"LOCKED H.264 {w}x{h} from the reference file")
+        say(f"LOCKED H.264 {w}x{h} {label}")
     elif sols and cfg.fmt == "h264":
         fits = search.references(cfg, pics, ev["nref0_clean"])
         if fits and cfg.nref0 not in fits: cfg = cfg.with_(nref0=min(fits))
@@ -396,6 +412,9 @@ def recover(path, outdir, say=print):
                 pcm = pcm_of(aud, rate)[:, round(first / fps * rate):]      # sound before the first usable picture
                 if r[0][3] > .008: rep["uncertain"].append(f"{rate} Hz at {float(fps):.3f} fps fits only roughly, data is missing")
                 if len(r) > 1: rep["rate_candidates"] = [dict(rate=x[1], fps=round(x[2], 3), score=round(x[0], 3)) for x in r]
+            elif "counts" in aud and every > 30 and (near := audio.by_pieces(points, aud["rates"])) and near[0] < .035:
+                _, rate, fps = near; pcm = pcm_of(aud, rate)[:, round(first / fps * rate):]
+                rep["uncertain"].append(f"{rate} Hz at {float(fps):.3f} fps judged from few pieces of sound")
             elif "counts" in aud and every > 30 and (near := audio.roughly(points, aud["rates"])) and near[0] < .1:
                 _, rate, fps = near; pcm = pcm_of(aud, rate)[:, round(first / fps * rate):]
                 rep["uncertain"].append(f"variable frame rate, about {fps} fps with {rate} Hz sound: check the pitch")

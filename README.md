@@ -18,7 +18,8 @@ them, which is faster and leaves nothing to guess; otherwise the search runs as 
     .venv\Scripts\python -m vrecover broken_file --reference working_file
 
 Rebuilt without headers: H.264, HEVC, ProRes, VP9/VP8/AV1 and MP3/Opus in Matroska blocks, MJPEG in AVI and MOV, AAC,
-PCM (16, 24, 32 bit and float), Apple Lossless, AMR, MPEG-4 Part 2.
+PCM (16, 24, 32 bit and float), Apple Lossless, AMR, QCELP, MPEG-4 Part 2, H.263.
+Files spoilt by a transfer in text mode are repaired first.
 Streams that describe themselves (TS, MP3, AC-3, FLAC ...) are handed to ffmpeg.
 
 `vrecover/` is the Python prototype. `core/` is the start of the portable C++ core for the final tools.
@@ -48,6 +49,13 @@ ffmpeg's HEVC decoder accepts many wrong settings silently, so `core/hevc_parse.
 
 In-band parameter sets are currently ignored on purpose, so tests cannot cheat.
 
+## How MPEG-4 Part 2 and H.263 are solved
+`mpeg4.py` finds the width of the time field from the marker bits around it, then the largest picture size that decodes
+without complaint. The decoder says how many bits are left after each picture: that is the sound. H.263 states its size.
+Some old phones only number their pictures; then the sound stored between them is the clock.
+
+`known.py` holds tables of cameras that nobody could guess (Sony XAVC S), used only if the file bears that camera's marks.
+
 ## Tests
     .venv\Scripts\python tests\make_corpus.py      # needs ffmpeg; nvenc/qsv cases need that hardware
     .venv\Scripts\python tests\hevc_truth.py       # HEVC parser against the real settings of 14 encoder setups
@@ -58,6 +66,8 @@ In-band parameter sets are currently ignored on purpose, so tests cannot cheat.
     .venv\Scripts\python tests\sound.py [names]    # raw sound formats, compared sample by sample
     .venv\Scripts\python tests\like.py [names]     # with a reference file, fitting and wrong ones
     .venv\Scripts\python tests\old.py [names]      # MPEG-4 Part 2, Apple Lossless and AMR
+    .venv\Scripts\python tests\real.py [names]     # real files of old phones and cameras, see the top of the script
+    .venv\Scripts\python tests\text.py             # files spoilt by transfer in text mode
     .venv\Scripts\python tests\matrix.py [file] [fault]   # 11 kinds of damage on every file
 
 ## License

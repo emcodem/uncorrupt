@@ -9,7 +9,7 @@ from .h264 import BitWriter
 from .hevc import COMMON
 
 START = re.compile(rb"\x00\x00\x01[\xb6\xb3]")
-CROP = {(864, 480): (854, 480), (1920, 1088): (1920, 1080), (640, 368): (640, 360), (432, 240): (426, 240), (960, 544): (960, 540), (320, 192): (320, 180)}
+CROP = {(864, 480): (854, 480), (1920, 1088): (1920, 1080), (640, 368): (640, 360), (432, 240): (426, 240), (960, 544): (960, 540), (320, 192): (320, 180), (160, 128): (160, 120)}
 
 def vops(d):
     """[(start, end)] of each picture with its group header; the end still includes whatever follows."""
@@ -42,7 +42,7 @@ def head(d, p, n, inter=0):
     return t, s, k, 1
 
 class Config:
-    fmt = "m4v"
+    fmt, codec = "m4v", "mpeg4"
     def __init__(c, **k):
         c.width = c.height = 0; c.bits = 5; c.inter = c.mpeg_quant = c.qpel = 0; c.res = 25; c.resync = 1; c.low_delay = 1
         c.__dict__.update(k)
@@ -57,11 +57,13 @@ class Config:
         b = w.b + [0]; b += [1] * (-len(b) % 8)              # stuffing of this format: a zero, then ones
         return b"\0\0\1\0\0\0\1\x20" + bytes(int("".join(map(str, b[i:i + 8])), 2) for i in range(0, len(b), 8))
 
-BAD = re.compile(r"slice end not|Error at MB: (\d+)|concealing (\d+) DC|error|invalid|damaged|illegal|overflow|marker", re.I)
+BAD = re.compile(r"slice end not|Error at MB: (\d+)|concealing (\d+) DC|error|invalid|damaged|illegal|overflow|marker|junk bits", re.I)
 
 class Decoder:
-    def __init__(s, cfg):
-        s.c = av.CodecContext.create("mpeg4", "r"); s.c.thread_count = 1; s.c.extradata = cfg.headers()
+    def __init__(s, cfg, strict=False):
+        s.c = av.CodecContext.create(cfg.codec, "r"); s.c.thread_count = 1
+        if strict: s.c.options = {"bug": "0"}                 # or it silently accepts leftovers from encoders it takes for sloppy
+        if cfg.headers(): s.c.extradata = cfg.headers()
     def feed(s, b):
         """(pictures, complaints)"""
         with av.logging.Capture(True) as logs:
@@ -69,15 +71,22 @@ class Decoder:
             except av.error.FFmpegError: return [], ["refused"]
         return f, [m for _, _, m in logs if BAD.search(m)]
 
-LEFT = re.compile(r"slice end not reached.*\((-?\d+) left")
+LEFT = re.compile(r"slice end not reached.*\((-?\d+) left|discarding (\d+) junk bits")      # it says it either way, depending on how it takes the encoder
 
-def ends(cfg, bs):
+def ends(cfg, bs, deep=False):
     """True length of each picture: sound often follows it, and the decoder says how much was left when the last block was done.
     What follows is read from the bits alone, so a spoilt earlier picture does not matter."""
-    d = Decoder(cfg); out = []
+    d = Decoder(cfg, True); out = []
     for b in bs:
         _, bad = d.feed(b); k = next((m for x in bad if (m := LEFT.search(x))), None)
-        e = max(8, len(b) - int(k[1]) // 8) if k else len(b)
+        e = max(8, len(b) - int(k[1] or k[2]) // 8) if k else len(b)
+        if deep and not bad and len(b) > 24 and not d.feed(b[:-3])[1]:  # said nothing although there is more than the picture: the shortest piece that is whole
+            lo, hi = 8, len(b) - 3
+            while hi - lo > 1:
+                m = (lo + hi) // 2
+                if d.feed(b[:m])[1]: lo = m
+                else: hi = m
+            e = hi
         out.append(e + (b[e:e + 1] == b"\x7f"))                # a whole byte of filling counts as left over
     return out
 
@@ -164,6 +173,8 @@ def solve(d, note=print):
             found.sort(key=lambda x: -x[0]); z = found[0][2]; sure = False
             # quantiser type and quarter pixels: judged at the next keyframes
             same = [x for x in found if (x[2].width, x[2].height) == (z.width, z.height) and x[1] >= found[0][1] - 1]; stop = next((b for a, b in zip(keys, keys[2:]) if a == i), keys[1] if len(keys) > 1 else 0) + 1
+            if len(same) > 1 and stop - i < 2:                       # no second keyframe: fine detail tells quarter pixels, and the common quantiser type is the better bet
+                long = [d[a:b] for a, b, _ in vs[i:i + 60]]; found = sorted(same, key=lambda x: (x[2].mpeg_quant, grain(check(x[2], long)[1])))
             if len(same) > 1 and 1 < stop - i <= 260:
                 long = [d[a:b] for a, b, _ in vs[i:stop]]; ims = [check(x[2], long)[1] for x in same]; g = {}
                 for x, im in zip(same, ims): g.setdefault(x[2].qpel, []).append(grain(im))
@@ -188,12 +199,23 @@ def times(d, vs, hs, res):
         t, s, k, _ = h
         if t != 2: last = base; base += s; out.append(base + k / res)
         else: out.append(last + s + k / res)
+    # some phones start every keyframe at zero: time never runs backwards, so put the missing seconds in
+    seen = [(i, t) for i, t in enumerate(out) if t is not None and hs[i][0] != 2]; step = [b[1] - a[1] for a, b in zip(seen, seen[1:]) if b[1] > a[1]]
+    if step and len(step) < len(seen) - 1:
+        usual = float(np.median(step)); add = 0; prev = None
+        for i, t in enumerate(out):
+            if t is None: continue
+            late = prev is not None and hs[i][0] != 2 and t + add <= prev
+            if late and 0 < t + add + 1 - prev < 2.5 * usual: add += 1; late = False
+            if late and prev - t - add > 2: add = prev + usual - t; late = False
+            out[i] = prev + usual if late else t + add                 # one odd picture; the next ones carry on as before
+            if hs[i][0] != 2: prev = out[i]
     return out
 
 def tails(d, vs, hs, cfg, like=None):
     """Where each picture really ends. The decoder tells for I and P, give or take a misread last block; behind a B picture
     the sound has to show itself."""
-    bs = [d[a:b] for a, b, _ in vs]; es = ends(cfg, bs); rest = [b[e:] for b, e, h in zip(bs, es, hs) if e < len(b) and h and h[0] != 2]
+    bs = [d[a:b] for a, b, _ in vs]; es = ends(cfg, bs, True); rest = [b[e:] for b, e, h in zip(bs, es, hs) if e < len(b) and h and h[0] != 2]
     if not rest: return es
     from . import audio
     snd = audio.find_aac(rest); top = 2 * max(map(len, rest)) if len(rest) < 4 else int(1.6 * np.percentile([len(r) for r in rest], 90))
@@ -219,17 +241,17 @@ def tails(d, vs, hs, cfg, like=None):
             if k and 0 < abs(k - len(b) + es[i]) <= 2: es[i] = len(b) - k
     return es
 
-def write(path, cfg, bs, ts, hs, fps, sound=None):
-    raw = path + ".m4v"; tb = fractions.Fraction(1, 90000)
+def write(path, cfg, bs, ts, hs, fps, sound=None):     # .mkv, or .mov for H.263, which has no place in the other
+    raw = path + "." + cfg.fmt; tb = fractions.Fraction(1, 90000)
     open(raw, "wb").write(cfg.headers() + b"".join(bs[:12]))
     try:
-        with av.open(raw, format="m4v") as src, av.open(path, "w") as out:
+        with av.open(raw, format=cfg.fmt) as src, av.open(path, "w") as out:
             vs = out.add_stream_from_template(src.streams.video[0]); order = sorted(ts); rank = {t: i for i, t in enumerate(order)}; late = max(i - rank[t] for i, t in enumerate(ts)); ps = []
             for i, (b, t, h) in enumerate(zip(bs, ts, hs)):
                 k = av.Packet(b); k.stream, k.time_base, k.is_keyframe = vs, tb, h[0] == 0
                 k.pts = round((t - order[0] + late / fps) * 90000); k.dts = min(k.pts, round((order[i] - order[0]) * 90000)); k.duration = round(90000 / fps); ps.append((k.dts / 90000, 0, k))
             if sound:
-                pcm, rate = sound; a = out.add_stream("flac", rate=rate, layout="stereo" if len(pcm) == 2 else "mono"); n = 0; qs = []
+                pcm, rate = sound; a = out.add_stream("pcm_s16le" if path.endswith(".mov") else "flac", rate=rate, layout="stereo" if len(pcm) == 2 else "mono"); n = 0; qs = []
                 for j in range(0, pcm.shape[1], 4096):
                     f = av.AudioFrame.from_ndarray(pcm[:, j:j + 4096].T.reshape(1, -1).copy(), "s16", a.layout.name); f.rate, f.pts, f.time_base = rate, n, fractions.Fraction(1, rate); n += f.samples; qs += a.encode(f)
                 for q in qs + a.encode(None): q.pts += round(late / fps / q.time_base); q.dts = q.pts; ps.append((float(q.pts * q.time_base), 1, q))

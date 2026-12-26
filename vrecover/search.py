@@ -122,4 +122,5 @@ def references(cfg, pics, clean):
 
 def display_crop(cfg):
     w, h = cfg.width_mbs * 16, cfg.height_mbs * 16
+    if (w, h) == (576, 320): return cfg.with_(crop_right=8, crop_bottom=0)      # phones: 568x320
     return cfg.with_(crop_right=w - CROPS[w] if w in CROPS else 0, crop_bottom=h - CROPS[h] if h in CROPS else 0)

@@ -57,6 +57,7 @@ def split_aac(gap, dec, lead, whole=True):
 def find_aac(gaps):
     """Raw AAC frames chain exactly, so only the right table family gets through whole gaps."""
     use = [g for g in gaps if len(g) >= 6]
+    if len(use) > 4: use = sorted(use[1:-1], key=len)[:max(3, len(use) - 2)]      # the ends hold other things: file header, cut-off picture
     if not use: return None
     # mono frames start with 0x00/01, stereo with 0x20/21; other data may come first in a gap
     first = Counter(g[0] & 0xfe for g in use)
@@ -107,6 +108,17 @@ def staircase(points, allowed):
             out.append((spread + .02 * i + (.05 if f % 1 else 0) + .02 * (j > 2), r, f))
     return sorted(out)
 
+def by_pieces(points, allowed):
+    """Phones put a second of sound in front and then store large pieces: sound per picture from the steps in between."""
+    p = np.array(points, float)
+    if len(p) < 4: return None
+    dx, dy = np.diff(p, axis=0).T; ok = dx > 0; dx, dy = dx[ok], dy[ok]
+    if not len(dx) or not (dy > 0).any(): return None
+    m = np.median((dy / dx)[dy > 0]); near = np.abs(dy / dx / m - 1) < .25
+    if near.sum() < 3 or dx[near].sum() < 30: return None
+    per = dy[near].sum() / dx[near].sum() * 1024
+    return min((abs(log(per / (r / f))) + .0004 * i + .0006 * j, r, f) for i, r in enumerate(allowed) for j, f in enumerate(FPS))
+
 def roughly(points, allowed):
     """Phones let the frame rate wander, so no exact line fits: the common pair nearest to the average slope."""
     x, y = np.array(points, float).T
@@ -114,22 +126,25 @@ def roughly(points, allowed):
     if slope <= 0: return None
     return min(((abs(log(slope / (r / f))) + .01 * i, r, f) for i, r in enumerate(allowed[:2]) for f in (30, 60, 25, 50, 24, 120, 240)), key=lambda q: q[0])
 
-AMR = {"amrnb": (8000, 160, [13, 14, 16, 18, 20, 21, 27, 32, 6]), "amrwb": (16000, 320, [18, 24, 33, 37, 41, 47, 51, 59, 61, 6])}
+def _amr(sizes): return lambda b: sizes[b >> 3 & 15] if b & 0x87 == 4 and b >> 3 & 15 < len(sizes) else 0
+def _qcelp(b): return {0: 1, 1: 4, 2: 8, 3: 17, 4: 35, 14: 1}.get(b, 0)
+# rate, samples per frame, first byte -> size of the frame
+PHONE = {"amrnb": (8000, 160, _amr([13, 14, 16, 18, 20, 21, 27, 32, 6])), "amrwb": (16000, 320, _amr([18, 24, 33, 37, 41, 47, 51, 59, 61, 6])), "qcelp": (8000, 160, _qcelp)}
 
-def find_amr(gaps):
+def find_phone(gaps):
     """Phone sound: every frame starts with a byte that names its size, and the frames chain."""
     use = [g for g in gaps if len(g) >= 6]; best = None
     if not use: return None
     usual = 20 * int(np.median([len(g) for g in use]))        # one cut-off picture can outweigh all of this sound
-    for name, (rate, n, sizes) in AMR.items():
+    for name, (rate, n, size) in PHONE.items():
         runs, counts, got = [], [], 0; firsts = Counter(g[0] for g in use).most_common(1)[0][0]
         for g in gaps:
             p, k = 0, 0
             while p < len(g):
                 q, run = p, []
-                while q < len(g) and g[q] & 0x87 == 4 and g[q] >> 3 & 15 < len(sizes) and q + (z := sizes[g[q] >> 3 & 15]) <= len(g): run.append(g[q:q + z]); q += z
-                if len(run) >= 4 or run and q == len(g) and (p == 0 or g[p] == firsts): runs += run; k += len(run); p = q
-                else: p += 1
+                while q < len(g) and (z := size(g[q])) and q + z <= len(g): run.append(g[q:q + z]); q += z
+                if len(run) >= (4 if name != "qcelp" else 8) and sum(map(len, run)) > 2 * len(run) or run and q == len(g) and (p == 0 or g[p] == firsts): runs += run; k += len(run); p = q
+                else: p = q if len(run) >= 8 else p + 1        # a long row of nothing, not sound
             counts.append(k * n / 1024); got += min(usual, sum(map(len, runs[len(runs) - k:]))) if k else 0
         share = got / sum(min(usual, len(g)) for g in use)
         # a stream keeps to few modes; chance chains use them all

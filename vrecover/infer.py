@@ -177,7 +177,7 @@ def readable(u, cfg):
     """Could this be a slice of the solved stream? For units the scanner was not sure about."""
     if len(u) < 6 or u[-1] == 0 or re.search(rb"\0\0[\0-\2]", u) or nal.slice_start(u) is None: return False
     s = Slice(u)
-    return s.pps == cfg.pps_id and _tail(s, cfg.__dict__, cfg.cabac, cfg.weighted_pred, cfg.weighted_bipred == 1, cfg.deblock_ctl, cfg.nref0, cfg.nref1) is not None
+    return s.pps in (cfg.pps_id, *cfg.more_pps) and _tail(s, cfg.__dict__, cfg.cabac, cfg.weighted_pred, cfg.weighted_bipred == 1, cfg.deblock_ctl, cfg.nref0, cfg.nref1) is not None
 
 def missing(before, after, cfg):
     """Of the units added in a second look, keep those that close a jump in the frame counter."""
@@ -200,10 +200,10 @@ def _varied(cs):
 
 def infer(slices, keep=6):
     """Ranked list of (score, Config) with everything the headers can tell."""
-    out = []
+    out = []; ids = Counter(s.pps for s in slices); more = tuple(sorted(i for i, n in ids.items() if i != slices[0].pps and n >= max(3, .05 * len(slices))))[:8]
     for cs, ck in _varied(counters(slices)):
         for ts, tk in tails(slices, ck)[:4]:
-            out.append((cs + ts, Config(**ck, **tk, pps_id=slices[0].pps)))
+            out.append((cs + ts, Config(**ck, **tk, pps_id=slices[0].pps, more_pps=more)))
     out.sort(key=lambda x: -x[0])
     # the POC type is the weakest inference, so always offer both to the decoder
     top = out[:keep]
