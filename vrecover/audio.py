@@ -114,6 +114,95 @@ def roughly(points, allowed):
     if slope <= 0: return None
     return min(((abs(log(slope / (r / f))) + .01 * i, r, f) for i, r in enumerate(allowed[:2]) for f in (30, 60, 25, 50, 24, 120, 240)), key=lambda q: q[0])
 
+AMR = {"amrnb": (8000, 160, [13, 14, 16, 18, 20, 21, 27, 32, 6]), "amrwb": (16000, 320, [18, 24, 33, 37, 41, 47, 51, 59, 61, 6])}
+
+def find_amr(gaps):
+    """Phone sound: every frame starts with a byte that names its size, and the frames chain."""
+    use = [g for g in gaps if len(g) >= 6]; best = None
+    if not use: return None
+    usual = 20 * int(np.median([len(g) for g in use]))        # one cut-off picture can outweigh all of this sound
+    for name, (rate, n, sizes) in AMR.items():
+        runs, counts, got = [], [], 0; firsts = Counter(g[0] for g in use).most_common(1)[0][0]
+        for g in gaps:
+            p, k = 0, 0
+            while p < len(g):
+                q, run = p, []
+                while q < len(g) and g[q] & 0x87 == 4 and g[q] >> 3 & 15 < len(sizes) and q + (z := sizes[g[q] >> 3 & 15]) <= len(g): run.append(g[q:q + z]); q += z
+                if len(run) >= 4 or run and q == len(g) and (p == 0 or g[p] == firsts): runs += run; k += len(run); p = q
+                else: p += 1
+            counts.append(k * n / 1024); got += min(usual, sum(map(len, runs[len(runs) - k:]))) if k else 0
+        share = got / sum(min(usual, len(g)) for g in use)
+        # a stream keeps to few modes; chance chains use them all
+        few = runs and Counter(r[0] for r in runs).most_common(1)[0][1] > .3 * len(runs)
+        if few and len(runs) >= 8 and len(set(runs)) > .5 * len(runs) and share > .6 and (not best or share > best["clean"]): best = dict(codec=name, channels=1, rates=[rate], clean=share, runs=runs, counts=counts)
+    return best
+
+BITS_LEFT = re.compile(r"(-?\d+) bits left")
+
+class Alac:
+    def __init__(s, depth, ch, rate=48000):
+        s.c = av.CodecContext.create("alac", "r"); s.c.thread_count = 1
+        s.c.extradata = b"\0\0\0\x24alac\0\0\0\0" + (4096).to_bytes(4, "big") + bytes((0, depth, 40, 10, 14, ch, 0, 255)) + bytes(8) + rate.to_bytes(4, "big")
+    def frame(s, b):
+        """(sound, bytes used) of the frame at the start of b. The decoder itself reports how much is left over."""
+        with av.logging.Capture(True) as logs:
+            try: f = s.c.decode(av.Packet(b))
+            except av.error.FFmpegError: return None, 0
+        left = 0
+        for _, _, m in logs:
+            k = BITS_LEFT.search(m)
+            if not k: return None, 0
+            left = int(k[1])
+        return (f[0], len(b) - left // 8) if f else (None, 0)
+
+def find_alac(gaps):
+    use = [g for g in gaps if len(g) >= 64]; best = None
+    for ch, first in ((2, 0x20), (1, 0)):
+        for depth in (16, 24):
+            dec = Alac(depth, ch)
+            def walk(g):
+                out, p = [], 0
+                while p + 16 < len(g):
+                    if g[p] == first and g[p + 1] == 0 and g[p + 2] & 0xE0 == 0:
+                        f, n = dec.frame(g[p:p + (1 << 17)])
+                        if f and n > 16: out.append((f, n)); p += n; continue
+                    p = g.find(bytes((first, 0)), p + 1)
+                    if p < 0: break
+                return out
+            test = [g[:1 << 17] for g in use[:: max(1, len(use) // 12)][:12]]; share = sum(n for g in test for _, n in walk(g)) / max(1, sum(map(len, test)))
+            if share > .6 and (not best or share > best[0]): best = share, ch, depth, walk
+        if best and best[0] > .95: break
+    if not best: return None
+    _, ch, depth, walk = best; frames, counts, got = [], [], 0
+    for g in gaps:
+        w = walk(g); frames += [f for f, _ in w]; got += sum(n for _, n in w); counts.append(sum(f.samples for f, _ in w) / 1024)
+    return dict(codec="alac", channels=ch, rates=[48000, 44100, 96000, 32000], clean=got / max(1, sum(map(len, gaps))), runs=[], frames=frames, counts=counts)
+
+def in_alac(d, p):
+    """Whether a supposed video unit at p is really the start of an Apple Lossless frame, whose first bytes look alike."""
+    for k in range(4):
+        a = p - k
+        if a < 0 or d[a] not in (0, 0x20) or d[a + 1] or d[a + 2] & 0xE0: continue
+        for depth in (16, 24):
+            f, n = Alac(depth, 2 if d[a] else 1).frame(d[a:a + (1 << 16)])
+            if f and n > 64 and f.samples == 4096: return True
+    return False
+
+def decoded(a):
+    """Samples of AMR and Apple Lossless sound as 16 bit, one row per channel."""
+    if a["codec"] == "alac":
+        fs = a["frames"]
+    else:
+        c = av.CodecContext.create(a["codec"], "r"); c.sample_rate = a["rates"][0]; c.layout = "mono"; fs = []
+        for r in a["runs"]:
+            try: fs += c.decode(av.Packet(r))
+            except av.error.FFmpegError: pass
+    out = []
+    for f in fs:
+        x = f.to_ndarray(); x = x if f.format.is_planar else x.reshape(-1, a["channels"]).T
+        out.append((np.clip(x, -1, 1) * 32767).astype(np.int16) if x.dtype.kind == "f" else (x >> 16).astype(np.int16) if x.dtype == np.int32 else x)
+    return np.concatenate(out, axis=1)
+
 PCM = {"s16le": 2, "s16be": 2, "s24le": 3, "s24be": 3, "f32le": 4, "f32be": 4, "s32le": 4, "s32be": 4}      # bytes per sample
 
 def width(name): return PCM[name.removeprefix("pcm_")]

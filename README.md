@@ -18,7 +18,7 @@ them, which is faster and leaves nothing to guess; otherwise the search runs as 
     .venv\Scripts\python -m vrecover broken_file --reference working_file
 
 Rebuilt without headers: H.264, HEVC, ProRes, VP9/VP8/AV1 and MP3/Opus in Matroska blocks, MJPEG in AVI and MOV, AAC,
-PCM (16, 24, 32 bit and float).
+PCM (16, 24, 32 bit and float), Apple Lossless, AMR, MPEG-4 Part 2.
 Streams that describe themselves (TS, MP3, AC-3, FLAC ...) are handed to ffmpeg.
 
 `vrecover/` is the Python prototype. `core/` is the start of the portable C++ core for the final tools.
@@ -57,6 +57,7 @@ In-band parameter sets are currently ignored on purpose, so tests cannot cheat.
     .venv\Scripts\python tests\camera.py [names]   # those, cut at 80%, compared picture by picture
     .venv\Scripts\python tests\sound.py [names]    # raw sound formats, compared sample by sample
     .venv\Scripts\python tests\like.py [names]     # with a reference file, fitting and wrong ones
+    .venv\Scripts\python tests\old.py [names]      # MPEG-4 Part 2, Apple Lossless and AMR
     .venv\Scripts\python tests\matrix.py [file] [fault]   # 11 kinds of damage on every file
 
 ## License
