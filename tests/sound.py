@@ -5,7 +5,7 @@ import av, numpy as np
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [ROOT, ROOT + "/tests"]
 from gopro import cut
-from vrecover.audio import pcm16
+from uncorrupt.audio import pcm16
 H, P, J = ["libx264"], ["prores_ks", "-profile:v", "0"], ["mjpeg", "-pix_fmt", "yuvj420p"]
 #        name           picture     fps      sound      rate  channels
 CASES = [("twos_mono", H, "25", "pcm_s16be", 48000, 1), ("twos_st", H, "30000/1001", "pcm_s16be", 48000, 2), ("sowt_441", H, "30000/1001", "pcm_s16le", 44100, 2),
@@ -20,7 +20,7 @@ def one(c):
     if not os.path.exists(src):
         subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"testsrc2=s=640x480:r={fps}:d=8", "-f", "lavfi", "-i", f"aevalsrc='{TONES.split('|')[0] if ch == 1 else TONES}':s={rate}:d=8", "-c:v", *v, "-c:a", snd, src], check=True)
     data, end, _ = cut(open(src, "rb").read()); f = out + "/broken.bin"; open(f, "wb").write(data)
-    r = subprocess.run([sys.executable, "-m", "vrecover", f, "-o", out], cwd=ROOT, capture_output=True, text=True, timeout=80)
+    r = subprocess.run([sys.executable, "-m", "uncorrupt", f, "-o", out], cwd=ROOT, capture_output=True, text=True, timeout=80)
     if r.returncode: return n, False, r.stderr[-200:]
     rep = json.load(open(out + "/report.json")); a, w = rep.get("audio") or {}, rep.get("video") or {}
     got = (a.get("codec"), a.get("rate"), a.get("channels")); num, _, den = fps.partition("/"); want = int(num) / int(den or 1)

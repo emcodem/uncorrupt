@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self'; style-src 'self'; img-src 'self' blob:; media-src 'self' blob:; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="description" content="Recovers sound and video from broken files, in your browser. The file stays on your computer.">
+<title>uncorrupt</title>
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="style.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<header><img src="icon.svg" width="32" height="32" alt=""><div><h1>uncorrupt</h1><p data-t="lead"></p><p id="local" data-t="local"></p></div></header>
+<!-- All other texts are in texts.js and filled in through data-t. This one must show when no script runs. -->
+<p id="boot">This page needs JavaScript and a current version of Chrome, Edge, Firefox or Safari.</p>
+<p id="demo" class="notice" hidden></p>
+
+<main id="main" hidden>
+  <form id="hints">
+    <fieldset id="options">
+      <div class="basic">
+        <div class="file">
+          <button type="button" id="choose" data-t="choose"></button>
+          <p id="name" data-t="orDrop"></p>
+          <input type="file" id="file" hidden>
+        </div>
+        <div class="fields">
+          <label><span data-t="want"></span><select id="want"></select></label>
+          <label><span data-t="container"></span><select id="container"></select></label>
+        </div>
+      </div>
+      <fieldset id="expert" aria-describedby="expertHelp">
+        <legend data-t="expert"></legend>
+        <p id="expertHelp" data-t="expertHelp"></p>
+        <div class="fields">
+          <label><span data-t="codec"></span><select id="codec"></select></label>
+          <label><span data-t="size"></span><input id="size" list="sizes" autocomplete="off"></label>
+          <label><span data-t="fps"></span><input id="fps" list="speeds" autocomplete="off"></label>
+          <label><span data-t="tracks"></span><input id="tracks" list="amounts" autocomplete="off"></label>
+          <label><span data-t="channels"></span><input id="channels" list="counts" autocomplete="off"></label>
+          <label><span data-t="rate"></span><input id="rate" list="rates" autocomplete="off"></label>
+          <label><span data-t="set"></span><input id="set" autocomplete="off" spellcheck="false"></label>
+          <label id="referenceField"><span data-t="reference"></span><input type="file" id="reference"></label>
+        </div>
+      </fieldset>
+      <datalist id="sizes"></datalist><datalist id="speeds"></datalist><datalist id="amounts"></datalist><datalist id="counts"></datalist><datalist id="rates"></datalist>
+    </fieldset>
+    <p class="notice" id="notice" role="alert" hidden></p>
+    <div class="buttons"><button class="main" id="go" disabled></button><button type="button" id="cancel" data-t="cancel" hidden></button><p id="hint"></p></div>
+  </form>
+
+  <section id="run" hidden>
+    <ol id="dial"></ol>
+    <p id="progress"><span id="status" role="status"></span> <span id="amount"></span></p>
+    <div class="result">
+      <div>
+        <h2 id="headline" tabindex="-1"></h2>
+        <div id="outcome"></div>
+      </div>
+      <div id="screen"></div>
+    </div>
+    <div id="log" role="log"></div>
+    <div id="report"></div>
+  </section>
+</main>
+<footer><span data-t="private"></span> <a href="licenses.html" data-t="licence"></a></footer>
+</body>
+</html>

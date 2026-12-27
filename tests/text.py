@@ -14,7 +14,7 @@ if __name__ == "__main__":
         for kind, bad, need in (("crlf", d.replace(b"\n", b"\r\n"), .97), ("spaces", d.replace(b"\0", b" "), 0)):
             if kind == "spaces" and "call" not in f: continue      # leaves an error every 250 bytes: only a format with this many headers survives it
             n += 1; out = f"{ROOT}/out/text_{os.path.basename(f)}_{kind}"; os.makedirs(out, exist_ok=True); open(out + "/broken.bin", "wb").write(bad)
-            r = subprocess.run([sys.executable, "-W", "ignore", "-m", "vrecover", out + "/broken.bin", "-o", out], cwd=ROOT, capture_output=True, text=True, timeout=100)
+            r = subprocess.run([sys.executable, "-W", "ignore", "-m", "uncorrupt", out + "/broken.bin", "-o", out], cwd=ROOT, capture_output=True, text=True, timeout=100)
             rep = json.load(open(out + "/report.json")) if not r.returncode else {}; v = rep.get("video"); told = any("transfer" in u or "space" in u for u in rep.get("uncertain", []))
             Q = {q[1].tobytes() for q in frames(rep["outputs"][0])} if v else set(); same = sum(p[1].tobytes() in Q for p in P); ok = v is not None and told and same >= need * len(P); good += ok
             print("PASS" if ok else "FAIL", f, kind, f"exact pictures {same}/{len(P)}, recognised {told}, sound {rep.get('audio') and rep['audio']['codec']}", r.stderr[-200:], flush=True)

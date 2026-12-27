@@ -1,0 +1,10 @@
+FFmpeg in uncorrupt for Windows
+
+The program contains avcodec, avformat, avutil and swresample from FFmpeg @FFMPEG_VERSION@, unmodified, with the parts that are
+under the GPL. They are under the GNU General Public License, version 2 or any later version; see GPL-2.0.txt and
+ffmpeg-LICENSE.md. No other libraries are built in. uncorrupt is not made or endorsed by the FFmpeg project.
+
+Source of FFmpeg: https://ffmpeg.org/releases/ffmpeg-@FFMPEG_VERSION@.tar.xz
+SHA-256 @FFMPEG_SHA256@
+Built with native/ffmpeg.cmd from the source of uncorrupt and Visual C++. Configured with
+@FFMPEG_FLAGS@

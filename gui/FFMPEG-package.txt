@@ -1,0 +1,12 @@
+FFmpeg in uncorrupt for Windows
+
+avcodec, avformat, avutil and swresample are FFmpeg @FFMPEG_VERSION@, unmodified, as built by the project
+https://github.com/BtbN/FFmpeg-Builds (shared, GPL). This build is under the GNU General Public License version 3, see
+GPL-3.0.txt. It also contains other free libraries, such as x264 and x265, named in the configuration below.
+uncorrupt is not made or endorsed by the FFmpeg project.
+
+Source of FFmpeg: https://git.ffmpeg.org/ffmpeg.git (the version above ends with the commit after "g" and the date of the build)
+Scripts that build it, with the addresses and versions of all other libraries: https://github.com/BtbN/FFmpeg-Builds
+
+Configured with
+@FFMPEG_FLAGS@

@@ -1,0 +1,12 @@
+<!DOCTYPE html><meta charset="utf-8"><title>file access test</title>
+<input type="file" id="f" multiple><pre id="log"></pre>
+<script type="module">
+// Choose nvenc.bin, optionally a second big file. window.outcome is set at the end.
+const log = t => document.getElementById('log').textContent += t + '\n';
+document.getElementById('f').onchange = e => {
+  const w = new Worker('/test/worker.js' + location.search, { type: 'module' });
+  w.onmessage = m => { if (m.data.log) log(m.data.log); else { log(m.data.failed ? m.data.failed + ' FAILED' : 'all passed'); window.outcome = document.getElementById('log').textContent; } };
+  w.onerror = m => { log('worker error: ' + m.message); window.outcome = document.getElementById('log').textContent; };
+  w.postMessage([...e.target.files]);
+};
+</script>

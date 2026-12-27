@@ -1,6 +1,6 @@
 """Real HEVC recordings for tests/camera.py, from public archives (Zenodo files are CC BY 4.0) into corpus/camera_dl.
 Whole small files; of huge ones the first 40 MB of mdat plus the original moov, which decodes normally up to there."""
-import sys,struct,urllib.request as U,os
+import struct,urllib.request as U,os
 from concurrent.futures import ThreadPoolExecutor
 os.makedirs(D:=os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),"corpus","camera_dl"),exist_ok=True); os.chdir(D)
 Z="https://zenodo.org/api/records/%s/files/%s/content"; G="https://raw.githubusercontent.com/"

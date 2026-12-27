@@ -68,7 +68,7 @@ def check(n):
     f = n if os.path.exists(n) else f"{D}/{n}.mp4"         # real recordings are given by path
     e = f != n and make(n); n = os.path.basename(n)
     if e: return n, None, "not encoded: " + e
-    from vrecover import core
+    from uncorrupt import core
     hs = headers(f, 24)
     sps = next(h for h in hs if h["nal_unit_type"] == 33); pps = next(h for h in hs if h["nal_unit_type"] == 34)
     sl = [h for h in hs if h["nal_unit_type"] < 32 and "slice_type" in h]

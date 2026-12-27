@@ -11,7 +11,7 @@ def one(path):
     n = os.path.splitext(os.path.basename(path))[0]; out = f"{ROOT}/out/camera_{n}"; os.makedirs(out, exist_ok=True)
     data, end, _ = cut(open(path, "rb").read()); f = f"{out}/broken.bin"; open(f, "wb").write(data)
     t = time.time()
-    try: r = subprocess.run([sys.executable, "-m", "vrecover", f, "-o", out], cwd=ROOT, capture_output=True, text=True, timeout=int(os.environ.get("LIMIT", 150)))
+    try: r = subprocess.run([sys.executable, "-m", "uncorrupt", f, "-o", out], cwd=ROOT, capture_output=True, text=True, timeout=int(os.environ.get("LIMIT", 150)))
     except subprocess.TimeoutExpired: return n, False, "timeout"
     t = time.time() - t; open(out + "/log.txt", "w", encoding="utf8").write(r.stdout + r.stderr)
     if r.returncode: return n, False, " / ".join(r.stderr.strip().splitlines()[-2:])

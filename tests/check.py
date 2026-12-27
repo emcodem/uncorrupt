@@ -67,14 +67,14 @@ def run_damaged(name):
     data, check = damaged()[name]
     os.makedirs(f"{ROOT}/out/{name}", exist_ok=True); f = f"{ROOT}/out/{name}/input.bin"; open(f, "wb").write(data)
     t = time.time()
-    r = subprocess.run([sys.executable, "-m", "vrecover", f, "-o", f"{ROOT}/out/{name}"], cwd=ROOT, capture_output=True, text=True, timeout=100)
+    r = subprocess.run([sys.executable, "-m", "uncorrupt", f, "-o", f"{ROOT}/out/{name}"], cwd=ROOT, capture_output=True, text=True, timeout=100)
     if r.returncode: return name, False, ' / '.join(r.stderr.strip().splitlines()[-3:])
     rep = json.load(open(f"{ROOT}/out/{name}/report.json")); v = rep.get("video", {})
     return name, check(rep), f"{time.time() - t:.1f}s {rep['status']} {v.get('width')}x{v.get('height')} fps {v.get('fps')} pictures {v.get('pictures')} audio {rep.get('audio')} {[f['name'] for f in rep['formats']]}"
 
 def run(name):
     t = time.time()
-    r = subprocess.run([sys.executable, "-m", "vrecover", f"{ROOT}/corpus/broken/{name}.bin", "-o", f"{ROOT}/out/{name}"], cwd=ROOT, capture_output=True, text=True, timeout=100)
+    r = subprocess.run([sys.executable, "-m", "uncorrupt", f"{ROOT}/corpus/broken/{name}.bin", "-o", f"{ROOT}/out/{name}"], cwd=ROOT, capture_output=True, text=True, timeout=100)
     t = time.time() - t
     if r.returncode: return name, False, ' / '.join(r.stderr.strip().splitlines()[-3:])
     g = subprocess.run([sys.executable, __file__, "--grade", name], capture_output=True, text=True, timeout=100)

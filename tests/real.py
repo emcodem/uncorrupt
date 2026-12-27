@@ -2,7 +2,7 @@
 From https://samples.ffmpeg.org/mobileVideo_3gp/ and https://github.com/drewnoakes/metadata-extractor-images"""
 import glob, json, os, subprocess, sys, time
 from concurrent.futures import ThreadPoolExecutor
-import av, numpy as np
+import av
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [ROOT, ROOT + "/tests"]
 
@@ -40,7 +40,7 @@ def one(path):
     except Exception as e: return n, False, f"cannot prepare: {e!r}"
     if whole < 5: return n, True, f"skipped: {kind}, {whole} pictures"
     f = out + "/broken.bin"; open(f, "wb").write(data); t = time.time()
-    try: r = subprocess.run([sys.executable, "-m", "vrecover", f, "-o", out], cwd=ROOT, capture_output=True, text=True, timeout=int(os.environ.get("LIMIT", 50)))
+    try: r = subprocess.run([sys.executable, "-m", "uncorrupt", f, "-o", out], cwd=ROOT, capture_output=True, text=True, timeout=int(os.environ.get("LIMIT", 50)))
     except subprocess.TimeoutExpired: return n, False, f"{kind} timeout"
     t = time.time() - t
     if r.returncode: return n, False, f"{kind} " + r.stderr.strip()[-160:].replace("\n", " ")

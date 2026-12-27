@@ -2,4 +2,6 @@
 corpus/
 __pycache__/
 out/
-build/
+/build/
+third_party/
+build_*/

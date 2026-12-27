@@ -29,11 +29,11 @@ def one(c):
         r = subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"testsrc2=s={size}:r={fps}:d=8,noise=alls=6:allf=t", "-f", "lavfi", "-i", f"aevalsrc='{TONES.split('|')[0] if ch == 1 else TONES}':s={rate}:d=8", "-c:v", *v, "-c:a", *a, src], capture_output=True, text=True)
         if r.returncode: return n, False, r.stderr[-200:]
     data, end, _ = cut(open(src, "rb").read()); f = out + "/broken.bin"; open(f, "wb").write(data); t = time.time()
-    r = subprocess.run([sys.executable, "-m", "vrecover", f, "-o", out], cwd=ROOT, capture_output=True, text=True, timeout=100)
+    r = subprocess.run([sys.executable, "-m", "uncorrupt", f, "-o", out], cwd=ROOT, capture_output=True, text=True, timeout=100)
     if r.returncode: return n, False, r.stderr[-300:]
     rep = json.load(open(out + "/report.json")); asked = ""
     if n in OPEN and any("--set " + OPEN[n] in u for u in rep["uncertain"]):
-        asked = f", offered {OPEN[n]}"; r = subprocess.run([sys.executable, "-m", "vrecover", f, "-o", out, "--set", OPEN[n]], cwd=ROOT, capture_output=True, text=True, timeout=100); rep = json.load(open(out + "/report.json"))
+        asked = f", offered {OPEN[n]}"; r = subprocess.run([sys.executable, "-m", "uncorrupt", f, "-o", out, "--set", OPEN[n]], cwd=ROOT, capture_output=True, text=True, timeout=100); rep = json.load(open(out + "/report.json"))
     w, s = rep.get("video"), rep.get("audio"); t = time.time() - t
     if not w or not s: return n, False, f"{rep['status']} video {bool(w)} sound {bool(s)}"
     with av.open(src) as c: st = c.streams.video[0]; whole = sum(1 for p in c.demux(st) if p.size and p.pos + p.size <= end); want = float(st.average_rate); name = c.streams.audio[0].codec_context.name

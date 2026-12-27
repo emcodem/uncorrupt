@@ -29,7 +29,7 @@ def one(c):
     try: src, like = make(n, "a"), make(ref, "b")
     except RuntimeError as e: return tag, None, str(e)
     data, end, _ = cut(open(src, "rb").read(), share); f = out + "/broken.bin"; open(f, "wb").write(data); t = time.time()
-    r = subprocess.run([sys.executable, "-m", "vrecover", f, "-o", out, "--reference", like], cwd=ROOT, capture_output=True, text=True, timeout=100); t = time.time() - t
+    r = subprocess.run([sys.executable, "-m", "uncorrupt", f, "-o", out, "--reference", like], cwd=ROOT, capture_output=True, text=True, timeout=100); t = time.time() - t
     if r.returncode: return tag, False, " / ".join(r.stderr.strip().splitlines()[-3:])
     rep = json.load(open(out + "/report.json")); v, a = rep.get("video") or {}, rep.get("audio") or {}
     if not v: return tag, False, f"{t:.1f}s {rep['status']} {rep['uncertain']}"

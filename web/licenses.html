@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Licenses and source code – uncorrupt</title>
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<!-- Words between @ are filled in by web/build/build.sh -->
+<main class="legal">
+  <p><a href="./">Back to uncorrupt</a></p>
+  <h1>Licenses and source code</h1>
+  <p>uncorrupt @VERSION@ is free software: you can redistribute it and change it under the terms of the
+  <a href="licenses/GPL-2.0.txt">GNU General Public License</a>, version 2 or any later version. It comes without any warranty.</p>
+  <h2>Source code of this program</h2>
+  <p><a href="uncorrupt-source.tar.gz">uncorrupt-source.tar.gz</a> holds the source of this page and its engine, with the build
+  scripts. <code>web/build/build.sh</code> makes this site from it.</p>
+  <h2>FFmpeg</h2>
+  <p>engine.wasm contains FFmpeg @FFMPEG_VERSION@ (libavcodec, libavformat, libavutil, libswresample), unmodified and built with
+  the parts that are under the GPL. It is under the GNU General Public License, version 2 or later; see
+  <a href="licenses/ffmpeg-LICENSE.md">its overview</a>. uncorrupt is not made or endorsed by the FFmpeg project.</p>
+  <p>Its source: <a href="https://ffmpeg.org/releases/ffmpeg-@FFMPEG_VERSION@.tar.xz">https://ffmpeg.org/releases/ffmpeg-@FFMPEG_VERSION@.tar.xz</a><br>
+  SHA-256 <code>@FFMPEG_SHA256@</code></p>
+  <p>Configured with</p>
+  <pre>@FFMPEG_FLAGS@</pre>
+  <h2>Runtime libraries</h2>
+  <p>Compiled with Emscripten @EMSDK_VERSION@, whose libraries are part of engine.js and engine.wasm:
+  <a href="licenses/emscripten.txt">Emscripten</a>, <a href="licenses/musl.txt">musl</a>,
+  <a href="licenses/libcxx.txt">libc++</a>, <a href="licenses/libcxxabi.txt">libc++abi</a>,
+  <a href="licenses/libunwind.txt">libunwind</a> and <a href="licenses/compiler-rt.txt">compiler-rt</a>.</p>
+</main>
+</body>
+</html>

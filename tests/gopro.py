@@ -20,7 +20,7 @@ def one(path):
     n = os.path.splitext(os.path.basename(path))[0]; out = f"{ROOT}/out/gopro_{n}"; os.makedirs(out, exist_ok=True)
     data, end, boxes = cut(open(path, "rb").read()); f = f"{out}/broken.mp4"; open(f, "wb").write(data)
     t = time.time()
-    r = subprocess.run([sys.executable, "-m", "vrecover", f, "-o", out], cwd=ROOT, capture_output=True, text=True, timeout=110)
+    r = subprocess.run([sys.executable, "-m", "uncorrupt", f, "-o", out], cwd=ROOT, capture_output=True, text=True, timeout=110)
     t = time.time() - t
     if r.returncode: return n, False, " / ".join(r.stderr.strip().splitlines()[-3:])
     rep = json.load(open(out + "/report.json"))

@@ -113,7 +113,7 @@ def cell(job, chosen=None):
     f = out + "/input.bin"
     open(f, "wb").write(damage(open(path, "rb").read(), random.Random(name + fault)))
     t = time.time()
-    try: r = subprocess.run([sys.executable, "-m", "vrecover", f, "-o", out, *(["--set", f"init_qp={chosen}"] if chosen else [])], cwd=ROOT, capture_output=True, text=True, timeout=60)
+    try: r = subprocess.run([sys.executable, "-m", "uncorrupt", f, "-o", out, *(["--set", f"init_qp={chosen}"] if chosen else [])], cwd=ROOT, capture_output=True, text=True, timeout=60)
     except subprocess.TimeoutExpired: return name, fault, False, "timeout"
     t = time.time() - t
     if r.returncode: return name, fault, False, "crash: " + (r.stderr.strip().splitlines() or ["?"])[-1][:150]

@@ -1,10 +1,9 @@
 // Reads the symbols of an HEVC slice without reconstructing anything, to test whether assumed
 // parameter sets are right: only then does the slice end exactly on its last bit.
-#include "vrecover.h"
+#include "uncorrupt.h"
 #include "hevc_tables.h"
 #include <algorithm>
 #include <atomic>
-#include <cmath>
 #include <cstring>
 #include <thread>
 #include <tuple>
@@ -26,6 +25,19 @@ const uint8_t LPS[64][4] = {
 {12,14,17,20},{11,14,16,19},{11,13,15,18},{10,12,15,17},{10,12,14,16},{9,11,13,15},{9,11,12,14},{8,10,12,14},
 {8,9,11,13},{7,9,11,12},{7,9,10,12},{7,8,10,11},{6,8,9,11},{6,7,9,10},{6,7,8,9},{2,2,2,2}};
 const uint8_t NEXT_LPS[64] = {0,0,1,2,2,4,4,5,6,7,8,9,9,11,11,12,13,13,15,15,16,16,18,18,19,19,21,21,22,22,23,24,24,25,26,26,27,27,28,29,29,30,30,30,31,32,32,33,33,33,34,34,35,35,35,36,36,36,37,37,37,38,38,63};
+
+struct Moves {                   // next state after the more (0) and the less (1) probable symbol, and how far a range has to be shifted
+    uint8_t to[2][128], shift[64];
+    Moves() {
+        for (int s = 0; s < 128; s++) {
+            int st = s >> 1;
+            to[0][s] = (uint8_t)(st < 62 ? s + 2 : s);
+            to[1][s] = (uint8_t)(NEXT_LPS[st] << 1 | (st ? s & 1 : !(s & 1)));
+        }
+        for (int i = 0; i < 64; i++) { shift[i] = 0; for (int v = i << 3 | 7; v < 256; v <<= 1) shift[i]++; }
+    }
+};
+const Moves MOVES;
 
 struct Scan {                    // positions in coding order, and the inverse
     uint8_t x[3][4][64], y[3][4][64], inv[3][4][8][8];
@@ -68,6 +80,12 @@ struct Parser {
         if (pos >= end) { if (pos++ > end + 16) throw Stop{VR_OVERRUN}; return 0; }
         int b = d[pos >> 3] >> (7 - (pos & 7)) & 1; pos++; return b;
     }
+    uint32_t bits(int n) {                               // n < 8
+        if (pos + 40 > end) { uint32_t v = 0; while (n--) v = v << 1 | (uint32_t)bit(); return v; }
+        const uint8_t *q = d + (pos >> 3);
+        uint32_t v = (uint32_t)q[0] << 8 | q[1];
+        v = (v << (pos & 7) & 0xffff) >> 1 >> (15 - n); pos += n; return v;
+    }
     void start(int64_t at) { pos = at; range = 510; offset = 0; for (int i = 0; i < 9; i++) offset = offset << 1 | bit(); if (offset >= 510) bad(); }
     void init() {
         int t = p.slice_type == 2 ? 0 : p.slice_type == 1 ? (p.cabac_init_flag ? 2 : 1) : (p.cabac_init_flag ? 1 : 2);
@@ -77,15 +95,17 @@ struct Parser {
             ctx[i] = (uint8_t)(s <= 63 ? (63 - s) << 1 : (s - 64) << 1 | 1);
         }
     }
+    // Without branches where the data decides, because nothing can predict those.
     int dec(int c) {
         bins++;
-        uint8_t &s = ctx[c]; int st = s >> 1, v = s & 1; uint32_t l = LPS[st][range >> 6 & 3]; float q = (float)l / (float)range; var[c] += q * (1 - q); dev[c] -= q; range -= l;
-        if (offset >= range) { offset -= range; range = l; dev[c] += 1; if (!st) s ^= 1; s = (uint8_t)(NEXT_LPS[st] << 1 | (s & 1)); v ^= 1; }
-        else if (st < 62) s += 2;
-        while (range < 256) { range <<= 1; offset = offset << 1 | bit(); }
-        return v;
+        uint8_t &state = ctx[c]; const uint8_t s = state; uint32_t r = range, o = offset, l = LPS[s >> 1][r >> 6 & 3]; float q = (float)l / (float)r; r -= l;
+        const uint32_t less = o >= r, mask = 0 - less;
+        var[c] += q * (1 - q); dev[c] = dev[c] - q + (float)less;
+        o -= r & mask; r = (r & ~mask) | (l & mask); state = MOVES.to[less][s];
+        const int n = MOVES.shift[r >> 3]; range = r << n; offset = o << n | bits(n);
+        return (int)((s & 1) ^ less);
     }
-    int byp() { bypasses++; offset = offset << 1 | bit(); if (offset >= range) { offset -= range; return 1; } return 0; }
+    int byp() { bypasses++; offset = offset << 1 | bits(1); uint32_t one = offset >= range; offset -= range & (0 - one); return (int)one; }
     int kind(int k, int v) { seen[k]++; ones[k] += v; return v; }   // remember what an uncoded bit was for
     int32_t signal() const {
         double x = 0;
@@ -116,7 +136,7 @@ struct Parser {
         if (pos + 16 < stop) return false;
         auto was = std::make_tuple(range, offset, pos); bool ok = false;
         if (term()) {
-            int64_t q = stop_bit(); ok = q < stop && q >= stop - 8 && (d[q >> 3] >> (7 - (q & 7)) & 1);
+            int64_t q = stop_bit(); ok = q < std::min(stop, end) && q >= stop - 8 && (d[q >> 3] >> (7 - (q & 7)) & 1);
             for (q++; ok && q & 7; q++) ok = !(d[q >> 3] >> (7 - (q & 7)) & 1);
         }
         if (!ok) std::tie(range, offset, pos) = was;
@@ -146,8 +166,8 @@ struct Parser {
         if (pre - 3 + rice > 22) bad();
         return (((1 << (pre - 3)) + 3 - 1) << rice) + byps(pre - 3 + rice);
     }
-    void residual(int log2, int scan, int c, bool intra) {
-        int ts = p.transform_skip && log2 == 2 && !bypass_cu ? dec(TSKIP + !!c) : 0; (void)ts; (void)intra;
+    void residual(int log2, int scan, int c) {
+        if (p.transform_skip && log2 == 2 && !bypass_cu) dec(TSKIP + !!c);
         int off = c ? 15 : 3 * (log2 - 2) + ((log2 - 1) >> 2), sh = c ? log2 - 2 : (log2 + 1) >> 2, mx = (log2 << 1) - 1, lx = 0, ly = 0;
         while (lx < mx && dec(LAST_X + off + (lx >> sh))) lx++;
         while (ly < mx && dec(LAST_Y + off + (ly >> sh))) ly++;
@@ -195,7 +215,7 @@ struct Parser {
             byps(n - hide);
             int rice = 0;
             for (int m = 0; m < n; m++) {
-                int base = m < 8 ? (m == first ? 3 : first >= 0 && m > first ? 2 : first < 0 ? 2 : 2) : 1;
+                int base = m >= 8 ? 1 : m == first ? 3 : 2;
                 if (lev[m] != base) continue;
                 int v = lev[m] + remaining(rice);
                 if (v > 3 * (1 << rice)) rice = std::min(rice + 1, 4);
@@ -235,14 +255,14 @@ struct Parser {
             if (log2 == 2 || log2 == 3) sl = pick(m);
             if (log2 <= 3) sc = pick(cm[nxn && cf == 3 ? quarter : 0]);
         }
-        if (luma) residual(log2, sl, 0, intra);
+        if (luma) residual(log2, sl, 0);
         int lc = cf == 3 ? log2 : log2 - 1;
         if (cf && (log2 > 2 || cf == 3)) {
-            for (int i = 0; i < (cf == 2 ? 2 : 1); i++) if (cb >> i & 1) residual(lc, sc, 1, intra);
-            for (int i = 0; i < (cf == 2 ? 2 : 1); i++) if (cr >> i & 1) residual(lc, sc, 2, intra);
+            for (int i = 0; i < (cf == 2 ? 2 : 1); i++) if (cb >> i & 1) residual(lc, sc, 1);
+            for (int i = 0; i < (cf == 2 ? 2 : 1); i++) if (cr >> i & 1) residual(lc, sc, 2);
         } else if (cf && blk == 3) {
-            for (int i = 0; i < (cf == 2 ? 2 : 1); i++) if (cb >> i & 1) residual(2, sc, 1, intra);
-            for (int i = 0; i < (cf == 2 ? 2 : 1); i++) if (cr >> i & 1) residual(2, sc, 2, intra);
+            for (int i = 0; i < (cf == 2 ? 2 : 1); i++) if (cb >> i & 1) residual(2, sc, 1);
+            for (int i = 0; i < (cf == 2 ? 2 : 1); i++) if (cr >> i & 1) residual(2, sc, 2);
         }
     }
     int quarter = 0;                                     // which of four intra partitions is being coded
@@ -296,7 +316,7 @@ struct Parser {
         int lm[4] = {1, 1, 1, 1}, cm[4] = {1, 1, 1, 1}; bool merged = false;
         if (intra) {
             if (!pm && p.pcm && log2 >= p.pcm_log2_min && log2 <= p.pcm_log2_max && term()) {
-                int64_t q = pos - 9 + 7; q = (q + 7) & ~(int64_t)7;
+                int64_t q = (pos + 5) & ~(int64_t)7;
                 int c = p.chroma_format; int64_t s = (int64_t)size * size;
                 q += s * p.pcm_bits_luma + (c == 0 ? 0 : c == 1 ? s / 2 : c == 2 ? s : 2 * s) * p.pcm_bits_chroma;
                 if (q > end) throw Stop{VR_OVERRUN};
@@ -306,7 +326,6 @@ struct Parser {
             for (int i = 0; i < side * side; i++) prev[i] = dec(PREV_INTRA);
             for (int i = 0; i < side * side; i++) {
                 int x = x0 + (i & 1) * pb, y = y0 + (i >> 1) * pb, idx = 0;
-                if (side == 1) x = x0, y = y0;
                 if (prev[i]) { while (idx < 2 && kind(24 + idx, byp())) idx++; } else idx = byps(5);
                 int a = left_ok(x) ? left[y >> 2 & 15].mode : 1;
                 int b = (y & ((1 << p.log2_ctb) - 1)) ? above[x >> 2].mode : 1, c[3];
@@ -368,14 +387,14 @@ struct Parser {
 }
 
 VR_API void vr_hevc_parse(const uint8_t *rbsp, int32_t size, const vr_hevc_params *p, int32_t count, vr_hevc_result *out, int32_t threads) {
-    int total = size * 8;
+    int64_t total = (int64_t)size * 8;              // a unit may be as large as the file
     while (total > 0 && !(rbsp[(total - 1) >> 3] >> (7 - ((total - 1) & 7)) & 1)) total--;
     std::atomic<int> next{0};
     auto work = [&] {
         for (int i; (i = next++) < count;) {
             Parser s(rbsp, size, p[i]); int st;
             try { st = s.run(); } catch (const Stop &e) { st = e.status; }
-            out[i] = {s.ctus, st, (int32_t)s.stop_bit(), total - 1, s.bins, s.bypasses, s.signal()};
+            out[i] = {s.ctus, st, (int32_t)s.stop_bit(), (int32_t)(total - 1), s.bins, s.bypasses, s.signal()};
         }
     };
     std::vector<std::thread> t;
