@@ -3,7 +3,7 @@
 #   uncorrupt-window-test   the same, but gui/test/run.mjs can steer it through environment variables
 set(WEBVIEW2 1.0.4443.33)
 set(WEBVIEW2_SHA256 a570cb0767db31c525040c4f889aa32cedbd71ff92d5fc2e0e98b85f9530d44b)
-set(VERSION 0.1.0)
+set(VERSION 0.1.1)
 if(NOT UNCORRUPT_MEDIA OR NOT MSVC)
   message(FATAL_ERROR "UNCORRUPT_GUI needs UNCORRUPT_MEDIA and Visual C++")
 endif()

@@ -1,11 +1,16 @@
 # uncorrupt
 
+# **[Open uncorrupt in your browser](https://emcodem.github.io/uncorrupt/)**
+
+**Nothing to install, and your file never leaves your computer.** For large files there are faster
+[programs for Windows and Linux](https://github.com/emcodem/uncorrupt/releases/latest).
+
 Recovers audio and video from bytes whose container is broken, truncated or missing.
 No reference file is needed: missing decoder settings are worked out from the bitstream.
 
 There are three ways to use it, all with the same engine (`core/`):
 
-- **Web page** (`web/`): runs in the browser, the file never leaves the computer. One thread, so large files take long.
+- **[Web page](https://emcodem.github.io/uncorrupt/)** (`web/`), the main way: runs in the browser, the file never leaves the computer. One thread, so large files take long.
 - **Windows program** (`gui/`): the same page in a window, with all processor cores.
 - **Command line** for Windows and Linux: `uncorrupt broken_file [-o DIR]`, see `uncorrupt --help`.
 

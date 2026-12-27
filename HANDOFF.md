@@ -101,6 +101,8 @@ Commit `b66ec81` of the prototype can serve as that copy, under the new name.
 - The programs contain source paths of the build machine. Does not matter (user, 2026-12-27).
 - `native/release.sh` collects the files for the release page in `build_release`, FFmpeg's source among them (user's decision); the site carries it too.
   The Linux program is linked statically, and was run in a root folder without any libraries.
+- A release: raise VERSION in `gui/CMakeLists.txt`, commit, push `main`, then push a tag like v0.1.1. GitHub tests everything and puts a
+  draft together; check its files, write the text, publish it.
 - Published 2026-12-27: v0.1.0 on github.com/emcodem/uncorrupt, web version on GitHub Pages. `.github/workflows/build.yml`
   updates that page from `main` when all tests have passed; the branch `gh-pages` was the source before and is no longer used.
 - Tests: `tests/README.md`. `tests/run.py` is the one for every day and for GitHub, `tests/full/` the large collection on this computer.
