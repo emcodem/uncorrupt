@@ -48,6 +48,16 @@ std::wstring test([[maybe_unused]] const wchar_t *name)
     return {};
 }
 
+// For tests while somebody works on the same computer: the window is there and draws, but is not on the screen or in the taskbar and
+// does not take the keyboard. A desktop of its own is no way to do that, WebView2 then does not find the window.
+bool hidden() { return !test(L"UNCORRUPT_GUI_HIDDEN").empty(); }
+void hide(HWND w)
+{
+    const BOOL on = TRUE;
+    DwmSetWindowAttribute(w, DWMWA_CLOAK, &on, sizeof on);
+    SetWindowLongPtrW(w, GWL_EXSTYLE, (GetWindowLongPtrW(w, GWL_EXSTYLE) & ~WS_EX_APPWINDOW) | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW);
+}
+
 // ---- what the page may fetch: pictures and sounds once, results as often as it likes ----
 
 struct Shelf {
@@ -113,6 +123,7 @@ int dialog(const wchar_t *head, const std::wstring &text, std::initializer_list<
     c.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW | TDF_SIZE_TO_CONTENT;
     c.pszWindowTitle = TITLE; c.pszMainInstruction = head; c.pszContent = text.c_str(); c.pszMainIcon = icon;
     c.cButtons = UINT(buttons.size()); c.pButtons = buttons.begin(); c.nDefaultButton = standard;
+    if (hidden()) c.pfCallback = [](HWND w, UINT m, WPARAM, LPARAM, LONG_PTR) { if (m == TDN_DIALOG_CONSTRUCTED) hide(w); return S_OK; };
     int button = IDCANCEL;
     TaskDialogIndirect(&c, &button, nullptr, nullptr);
     return button;
@@ -499,7 +510,7 @@ HRESULT ready(HRESULT r, ICoreWebView2Controller *c)
         return S_OK;
     }).Get(), &t);
     view->Navigate(HOME);
-    controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+    if (!hidden()) controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
     return S_OK;
 }
 
@@ -578,6 +589,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_as)
     c.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     c.hbrBackground = CreateSolidBrush(dark() ? RGB(20, 25, 26) : RGB(255, 255, 255));
     RegisterClassExW(&c);
+    if (hidden()) SetWindowsHookExW(WH_CBT, [](int n, WPARAM a, LPARAM b) -> LRESULT { return n == HCBT_ACTIVATE ? 1 : CallNextHookEx(nullptr, n, a, b); }, nullptr, GetCurrentThreadId());      // no window becomes the active one
     window = CreateWindowExW(0, c.lpszClassName, TITLE, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, nullptr, nullptr, instance, nullptr);
     if (!window) return 1;
     PWSTR version = nullptr;
@@ -590,7 +602,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_as)
     }
     CoTaskMemFree(version);
     colours();
-    place(show_as);
+    if (hidden()) hide(window);
+    place(hidden() ? SW_SHOWNOACTIVATE : show_as);
     if (const HRESULT r = start_view(); FAILED(r)) fail(L"The window cannot be shown", r);
     for (MSG m; GetMessageW(&m, nullptr, 0, 0) > 0;) { TranslateMessage(&m); DispatchMessageW(&m); }
 

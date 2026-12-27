@@ -1,7 +1,6 @@
 # Handoff: video recovery tool `uncorrupt`
 
-As of 2026-12-27 on top of commit `b66ec81`, branch `main`. **Everything since then is uncommitted**: the rename, the Sony work
-in the prototype, the C++ version, the page and the Windows program. Nothing has been pushed or published.
+As of 2026-12-27, branch `main`. Nothing has been pushed or published. Results below that name commit `b66ec81` are from before the C++ version.
 
 ## What it is
 Recovers audio and video from broken containers or nearly any bitstream, **without needing a working reference file**.
@@ -19,7 +18,8 @@ decide, the user picks between versions, "a little bit like an analog TV tuner".
 - For raw PCM: offer several WAV versions, or ask for the sound properties.
 
 ## Open
-- Nobody has checked whether the name `uncorrupt` is free.
+- Name `uncorrupt`, looked up 2026-12-27: on PyPI it is a tool for gene names in spreadsheets (shitcoinsherpa/UnCorrupt); npm, crates.io, Debian, Homebrew, AUR, winget,
+  Chocolatey and Snap are free, and no video tool has that name. Near: jikovec/Uncorrupter (Python, salvages pictures and video). No trademark register was searched.
 - Samples: Sony RSV, Canon HEVC MP4, a second Sony XAVC S clip.
 
 ## State of the prototype
@@ -53,7 +53,7 @@ real old phones and cameras 29/38, one of those a clip skipped as too short. Bef
 - HEVC tiles are untested. Canon's index, Sony RSV, timecode and other cameras' data tracks are not supported.
 - FLV with H.264 (OBS) whose start is missing is not recovered, by neither version.
 
-## C++ version (uncommitted)
+## C++ version
 All formats of the prototype are ported. Programs: `build_cli/core/cli/uncorrupt.exe`, `build_gui/gui/uncorrupt-window.exe`
 (package: `build_gui/package`, 8.8 MB), `build_native/cli-linux/core/cli/uncorrupt`, `build_web/site` (any static web server).
 
@@ -98,11 +98,11 @@ Commit `b66ec81` of the prototype can serve as that copy, under the new name.
 - Untested: Safari, real Windows 10, files over 4 GB through the window. A full disk and network drives do not matter (user, 2026-12-26).
 - MP4 from open-GOP recordings (Sony a7S II): the first 2 pictures come before the first key picture in display order and are hidden by the edit
   list; the camera's own file shows them, and so does our MKV. The data is in the file. Stays so (user, 2026-12-26).
-- The programs contain source paths of the build machine: build published versions in a neutral folder.
-
-## Decisions waiting for the user
-- Commit; check whether the name `uncorrupt` is free; name and version of the window program (placeholder 0.1.0).
-- Host FFmpeg's source next to the downloads (safer for the GPL than a link)?
+- The programs contain source paths of the build machine. Does not matter (user, 2026-12-27).
+- `native/release.sh` collects the files for the release page in `build_release`, FFmpeg's source among them (user's decision); the site carries it too.
+  The Linux program is linked statically, and was run in a root folder without any libraries.
+- `gui/test/run.mjs` keeps its windows off the screen and never takes the keyboard (user's wish): cloaked, and a hook refuses activation (`hidden()` in
+  `gui/main.cpp`, only in the test program). WebView2 does not work on a separate desktop: 0x80070578.
 
 ## Practical notes
 - Run Python as `.venv\Scripts\python`; test files are in `corpus/` (not in git).

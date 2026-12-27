@@ -74,7 +74,7 @@ site() {      # the page with its engine, without the mock and the tests, and wh
   rm -rf "$s"; mkdir -p "$s/licenses"
   cp "$ROOT"/web/{index.html,app.js,saver.js,texts.js,style.css,icon.svg} "$WORK/code/engine.js" "$WORK/code/engine.wasm" "$s/"
   sed "s/^const VERSION = 'development'.*/const VERSION = '$v';/" "$ROOT/web/worker.js" > "$s/worker.js"
-  # everything engine.wasm is made of, apart from FFmpeg and the compiler
+  # everything engine.wasm is made of, apart from FFmpeg, whose own archive goes next to it, and the compiler
   f=$(mktemp -d "$WORK/source.XXXXXX")
   mkdir "$f/uncorrupt"
   cp -r "$ROOT"/{LICENSE,README.md,CMakeLists.txt,native,web} "$f/uncorrupt/"
@@ -82,6 +82,7 @@ site() {      # the page with its engine, without the mock and the tests, and wh
   rm -rf "$f/uncorrupt/core/web"; cp -r "$ROOT/core/web" "$f/uncorrupt/core/"
   tar -C "$f" --sort=name --owner=0 --group=0 --numeric-owner -czf "$s/uncorrupt-source.tar.gz" uncorrupt
   rm -rf "$f"
+  f=$(ffmpeg_archive); cp "$f" "$s/"
   cp "$ROOT/LICENSE" "$s/licenses/GPL-2.0.txt"
   cp "$SRC/LICENSE.md" "$s/licenses/ffmpeg-LICENSE.md"
   cp "$EMSDK/upstream/emscripten/LICENSE" "$s/licenses/emscripten.txt"

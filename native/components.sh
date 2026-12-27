@@ -21,17 +21,27 @@ FFMPEG_FLAGS=(
   --enable-decoder="$DECODERS" --enable-encoder="$ENCODERS" --enable-muxer="$MUXERS" --enable-demuxer="$DEMUXERS"
   --enable-parser="$PARSERS" --enable-bsf="$BSFS" --enable-protocol=file)
 
-fetch_ffmpeg() {      # FOLDER: downloads, checks and unpacks the source there, once
+ffmpeg_archive() {      # says where the source is as FFmpeg published it; downloads and checks it, once. It is offered next to our programs
+  local f=$ROOT/third_party/ffmpeg-$FFMPEG_VERSION.tar.xz d
+  if [ ! -f "$f" ]; then
+    d=$(mktemp -d "${TMPDIR:-/tmp}/ffmpeg_dl.XXXXXX")
+    curl -fsSL -o "$d/src.tar.xz" "https://ffmpeg.org/releases/ffmpeg-$FFMPEG_VERSION.tar.xz"
+    curl -fsSL -o "$d/src.asc" "https://ffmpeg.org/releases/ffmpeg-$FFMPEG_VERSION.tar.xz.asc"
+    curl -fsSL -o "$d/key.asc" "https://ffmpeg.org/ffmpeg-devel.asc"
+    mkdir -m 700 "$d/gnupg"
+    gpg --homedir "$d/gnupg" -q --import "$d/key.asc" >&2
+    gpg --homedir "$d/gnupg" --status-fd 1 --verify "$d/src.asc" "$d/src.tar.xz" 2>/dev/null | grep -q "^\[GNUPG:\] VALIDSIG $FFMPEG_KEY" || { echo "bad signature" >&2; exit 1; }
+    mkdir -p "$ROOT/third_party"
+    cp "$d/src.tar.xz" "$f.part" && mv "$f.part" "$f"
+    rm -rf "$d"
+  fi
+  echo "$FFMPEG_SHA256  $f" | sha256sum -c - >&2 || exit 1
+  echo "$f"
+}
+
+fetch_ffmpeg() {      # FOLDER: unpacks the source there, once
   [ ! -f "$1/configure" ] || return 0
-  local d; d=$(mktemp -d "${TMPDIR:-/tmp}/ffmpeg_dl.XXXXXX")
-  curl -fsSL -o "$d/src.tar.xz" "https://ffmpeg.org/releases/ffmpeg-$FFMPEG_VERSION.tar.xz"
-  curl -fsSL -o "$d/src.asc" "https://ffmpeg.org/releases/ffmpeg-$FFMPEG_VERSION.tar.xz.asc"
-  curl -fsSL -o "$d/key.asc" "https://ffmpeg.org/ffmpeg-devel.asc"
-  echo "$FFMPEG_SHA256  $d/src.tar.xz" | sha256sum -c -
-  mkdir -m 700 "$d/gnupg"
-  gpg --homedir "$d/gnupg" -q --import "$d/key.asc"
-  gpg --homedir "$d/gnupg" --status-fd 1 --verify "$d/src.asc" "$d/src.tar.xz" 2>/dev/null | grep -q "^\[GNUPG:\] VALIDSIG $FFMPEG_KEY" || { echo "bad signature" >&2; exit 1; }
+  local f; f=$(ffmpeg_archive)
   mkdir -p "$(dirname "$1")"
-  tar xf "$d/src.tar.xz" -C "$(dirname "$1")"
-  rm -rf "$d"
+  tar xf "$f" -C "$(dirname "$1")"
 }

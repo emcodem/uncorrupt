@@ -1,5 +1,6 @@
-// Real recoveries in the window program, compared with the command line. Windows only; opens windows and closes them again.
-//   node gui/test/run.mjs [--build DIR] [--native FILE] [--shots DIR] [CASE...]
+// Real recoveries in the window program, compared with the command line. Windows only. Its windows
+// stay off the screen and leave the keyboard alone, so work can go on meanwhile; --visible shows them.
+//   node gui/test/run.mjs [--build DIR] [--native FILE] [--shots DIR] [--visible] [CASE...]
 // Needs corpus/, uncorrupt-window-test.exe and the Python of the prototype (PYTHON, default .venv). Works on copies in a temporary folder.
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, truncateSync, writeFileSync } from 'node:fs';
@@ -13,8 +14,10 @@ const build = value('--build', join(root, 'build_gui')), shots = value('--shots'
 const native = value('--native', join(build, 'core/cli/uncorrupt.exe')), program = join(build, 'gui/uncorrupt-window-test.exe');
 const python = process.env.PYTHON ?? join(root, '.venv/Scripts/python.exe'), corpus = name => join(root, 'corpus', name);
 for (const p of [native, program, python]) if (!existsSync(p)) throw Error('missing: ' + p);
+const visible = args.indexOf('--visible');
+if (visible >= 0) args.splice(visible, 1);
 if (shots) mkdirSync(shots, { recursive: true });
-const temp = mkdtempSync(join(tmpdir(), 'uncorrupt-gui-')), environment = { ...process.env, UNCORRUPT_THREADS: process.env.UNCORRUPT_THREADS ?? '6' };
+const temp = mkdtempSync(join(tmpdir(), 'uncorrupt-gui-')), environment = { ...process.env, UNCORRUPT_THREADS: process.env.UNCORRUPT_THREADS ?? '6', UNCORRUPT_GUI_HIDDEN: visible < 0 ? '1' : '' };
 const pause = ms => new Promise(done => setTimeout(done, ms));
 const run = (exe, a) => new Promise(done => execFile(exe, a, { env: environment, encoding: 'utf8' }, (error, out, err) => done({ code: error?.code ?? 0, out: (out + err).trim() })));
 const outside = (...a) => run(python, [join(import.meta.dirname, 'window.py'), ...a.map(String)]).then(r => { if (r.code) throw Error(r.out); return r.out; });

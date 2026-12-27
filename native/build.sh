@@ -8,7 +8,8 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 command -v cmake >/dev/null || { echo "cmake is missing" >&2; exit 1; }
 bash "$ROOT/native/ffmpeg.sh"
 b=$ROOT/build_native/cli-linux
-cmake -S "$ROOT" -B "$b" -DCMAKE_BUILD_TYPE=Release -DUNCORRUPT_MEDIA=ON -DUNCORRUPT_FFMPEG_DIR="$ROOT/build_native/ffmpeg-linux"
+cmake -S "$ROOT" -B "$b" -DCMAKE_BUILD_TYPE=Release -DUNCORRUPT_MEDIA=ON -DUNCORRUPT_FFMPEG_DIR="$ROOT/build_native/ffmpeg-linux" \
+  -DCMAKE_EXE_LINKER_FLAGS="-static -s"      # runs on every distribution, however old its libraries are
 targets=("$@"); [ $# -gt 0 ] || targets=(uncorrupt)
 cmake --build "$b" -j "${JOBS:-8}" --target "${targets[@]}"
 ls -l "$b/core/cli/uncorrupt"

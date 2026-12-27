@@ -4,7 +4,8 @@ The program contains avcodec, avformat, avutil and swresample from FFmpeg @FFMPE
 under the GPL. They are under the GNU General Public License, version 2 or any later version; see GPL-2.0.txt and
 ffmpeg-LICENSE.md. No other libraries are built in. uncorrupt is not made or endorsed by the FFmpeg project.
 
-Source of FFmpeg: https://ffmpeg.org/releases/ffmpeg-@FFMPEG_VERSION@.tar.xz
+Source of FFmpeg: ffmpeg-@FFMPEG_VERSION@.tar.xz, on the page this program was downloaded from, next to the source of uncorrupt.
+The same file is at https://ffmpeg.org/releases/ffmpeg-@FFMPEG_VERSION@.tar.xz
 SHA-256 @FFMPEG_SHA256@
 Built with native/ffmpeg.cmd from the source of uncorrupt and Visual C++. Configured with
 @FFMPEG_FLAGS@

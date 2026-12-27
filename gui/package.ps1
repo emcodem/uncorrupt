@@ -7,6 +7,7 @@ $to = Join-Path (Resolve-Path $Build) 'package'
 if (Test-Path $to) { Remove-Item -Recurse -Force $to }
 New-Item -ItemType Directory "$to\licenses" | Out-Null
 Copy-Item "$from\uncorrupt-window.exe" $to
+Copy-Item "$(Resolve-Path $Build)\core\cli\uncorrupt.exe" $to      # the command line
 # The FFmpeg this build used: our own (native\ffmpeg.cmd) is inside the program, the downloaded package comes as DLLs
 $ffmpeg = (Select-String -Path (Join-Path $Build 'CMakeCache.txt') -Pattern '^UNCORRUPT_FFMPEG_DIR:[^=]*=(.+)$').Matches[0].Groups[1].Value
 $own = Test-Path "$ffmpeg\build.txt"

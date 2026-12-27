@@ -59,6 +59,7 @@ FFmpeg is built from source with only the parts needed (`native/components.sh`) 
     gui\build.cmd            # the window program and the command line, then gui\package.ps1
     native/build.sh          # Linux: the command line, build_native/cli-linux/core/cli/uncorrupt
     web/build/build.sh       # the browser version, on Linux or WSL
+    native/release.sh        # after all of these: the files for the release page, with the source of uncorrupt and FFmpeg
 
 `core/analysis` finds the units and reads headers, `core/media` is the layer over FFmpeg, `core/recover` the recovery itself
 (interface: `recover.h`), `core/cli` and `core/web` are the command line and the binding for the browser.
