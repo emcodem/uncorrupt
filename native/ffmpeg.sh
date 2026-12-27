@@ -24,7 +24,7 @@ about=$(printf 'version %s\nsha256 %s\nconfiguration %s' "$FFMPEG_VERSION" "$FFM
 if [ $system = windows ]; then
   command -v cl >/dev/null || { echo "cl is missing: start native\\ffmpeg.cmd" >&2; exit 1; }
   PATH=$(dirname "$(command -v cl)"):$PATH      # Git's own link.exe is another program
-  if ! command -v make >/dev/null; then
+  if ! make -v 2>/dev/null | grep -q msys; then      # others do not know paths like /c/dev
     make=$ROOT/third_party/make-$MAKE_VERSION
     if [ ! -f "$make/usr/bin/make.exe" ]; then
       mkdir -p "$make"
@@ -32,7 +32,7 @@ if [ $system = windows ]; then
       echo "$MAKE_SHA256 *$make/make.tar.zst" | sha256sum -c -
       (cd "$make" && "$SYSTEMROOT/System32/tar.exe" xf make.tar.zst)
     fi
-    PATH=$PATH:$make/usr/bin
+    PATH=$make/usr/bin:$PATH
   fi
 fi
 [ -z "${NASM:-}" ] || PATH=$PATH:$([ $system = linux ] && echo "$NASM" || cygpath -u "$NASM")
