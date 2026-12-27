@@ -106,7 +106,7 @@ def length_prefixed(data, codec=AVC, max_size=8 << 20, drop=None):
         if s and (not codec.delimiter(data[p + 4]) or e - p == codec.aud): cands.append((p, e, s))     # delimiters are 2 bytes
     if drop: cands = [c for c in cands if not drop(data[c[0] + 4:min(c[1], c[0] + 1028)])]
     if not cands: return []
-    starts = {p for p, _, _ in cands}
+    starts = {p for p, _, _ in cands}; ends = {e for _, e, _ in cands}
     chained = Counter(s for p, e, s in cands if e in starts)
     seen = Counter(s for _, _, s in cands)
     common = seen
@@ -121,7 +121,7 @@ def length_prefixed(data, codec=AVC, max_size=8 << 20, drop=None):
             after = best[order[i]] if i < len(order) else 0.0
             w = -8 + 10 * (e in starts) + 14 * min(1, 4 * chained[s] / total) + min(14, 2 * log2(seen[s] or 0.5))
             w += min(400 if e in starts else 40, (e - p) / 4096)                    # skipping it would leave that much unexplained
-            if codec.vcl(s[0]) and not s[3]: w -= 4     # does not start a picture
+            if codec.vcl(s[0]) and not s[3]: w += 8 if p in ends and e not in starts else -4     # does not start a picture; the last slice right behind another is no chance match
             # a keyframe using the stream's own pps: rare signature, but ~1 in 2M by chance
             if pps is not None and codec.key(s[0]) and s[3] and s[2] == pps: w += 8 + max(0, min(14, 2 * log2(common[s])) - min(14, 2 * log2(seen[s] or 0.5)))
             # rare picture types of a known stream

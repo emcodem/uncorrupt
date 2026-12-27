@@ -207,12 +207,13 @@ std::vector<Unit> length_prefixed(Source &src, const Codec &codec, uint32_t max_
     // Dynamic programming from the back: the best score of everything from candidate i on, and whether i is part of it.
     const size_t n = c.size();
     std::vector<uint32_t> after(n), common(sigs.size()), chained(sigs.size()), taken;
-    std::vector<bool> joined(n), take(n), inside(n);
+    std::vector<bool> joined(n), behind(n), take(n), inside(n);
     std::vector<double> best(n + 1);
     for (size_t i = 0; i < n; ++i) {
         const auto k = std::lower_bound(c.begin() + ptrdiff_t(i), c.end(), c[i].end(), [](const Candidate &x, uint64_t v) { return x.pos < v; });
         after[i] = uint32_t(k - c.begin());
         joined[i] = k != c.end() && k->pos == c[i].end();
+        if (joined[i]) behind[after[i]] = true;
         ++common[c[i].sig];
         if (joined[i]) ++chained[c[i].sig];
     }
@@ -236,7 +237,8 @@ std::vector<Unit> length_prefixed(Source &src, const Codec &codec, uint32_t max_
             const bool vcl = codec.vcl(g.header), key = codec.key(g.header);
             double w = (joined[i] ? 2 : -8) + 14 * std::min(1.0, double(4 * uint64_t(chained[s])) / double(total)) + rarity(s);
             w += std::min(joined[i] ? 400.0 : inside[i] ? 16.0 : 40.0, double(c[i].size + 4) / 4096);      // skipping it would leave that much unexplained
-            if (vcl && !g.starts) w -= 4;
+            // the last slice of a picture, right behind the one before it, is no chance match, however few there are
+            if (vcl && !g.starts) w += behind[i] && !joined[i] ? 8 : -4;
             // a keyframe using the stream's own pps: rare signature, but ~1 in 2M by chance
             if (pps && key && g.starts && g.pps == *pps) w += 8 + std::max(0.0, std::min(14.0, 2 * std::log2(double(common[s]))) - rarity(s));
             // rare picture types of a known stream

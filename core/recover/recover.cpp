@@ -326,7 +326,11 @@ struct Recovery::State {
         auto scan_hevc = [&] { w.stage("scan"); if (gopro) return gopro.units(w.src, HEVC); w.src.stage = "scan"; return length_prefixed(w.src, HEVC); };
         std::vector<Solution> sols;
         if (!hinted && share(units) < .5) sols = attempt(units, "length-prefixed", true);
-        if (sols.empty() && (hinted || share(units) < .5)) if (std::vector<Unit> u = scan_hevc(); (hinted || share(u) > share(units)) && find_hevc(std::move(u), true)) return found_hevc();
+        if (sols.empty() && (hinted || share(units) < .5)) {
+            // a few chance hits in raw sound can cover much of a file with small pictures, and the search in them takes minutes
+            std::vector<Unit> u = scan_hevc();
+            if ((hinted || (share(u) > share(units) && u.size() * 4 >= units.size())) && find_hevc(std::move(u), true)) return found_hevc();
+        }
         if (sols.empty()) sols = attempt(std::move(units), "length-prefixed");
         if (sols.empty()) {                     // some recorders and extracted streams use start codes
             w.src.stage = "scan";
@@ -526,7 +530,8 @@ struct Recovery::State {
         // the kinds whose frames prove themselves come first
         whole = media::find_phone(g);
         if (!whole) whole = media::find_alac(g);
-        if (!whole) whole = media::find_aac(g);
+        // a few chance frames of Apple Lossless can cover most of a short AAC sound
+        if (!whole || (whole->codec == "alac" && whole->clean < .9)) if (auto t = media::find_aac(g); t && (!whole || t->clean > whole->clean)) whole = std::move(t);
         if (!whole) {
             whole = find_pcm(g);
             // Read with twice the channels, sound moves up to twice as far per step. What moves further is not what the user said.

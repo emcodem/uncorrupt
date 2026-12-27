@@ -68,7 +68,7 @@ constexpr size_t LONGEST = 1 << 17;              // no frame is longer
 
 class Alac {
 public:
-    Alac(int channels, int bits) : first(channels == 2 ? 0x20 : 0), c(decoder("alac", alac_config(48000, channels, bits))) {}
+    Alac(int channels, int bits) : first(channels == 2 ? 0x20 : 0), plain(size_t(channels * bits / 8)), c(decoder("alac", alac_config(48000, channels, bits))) {}
     const uint8_t first;                         // byte of every frame
     bool starts(Bytes b) const { return b.size() > 2 && b[0] == first && !b[1] && !(b[2] & 0xe0); }
     struct Frame { int samples = 0; size_t size = 0; };
@@ -86,7 +86,8 @@ public:
             while (a && (std::isdigit(static_cast<unsigned char>(s[a - 1])) || s[a - 1] == '-')) --a;
             left = std::strtol(s.c_str() + a, nullptr, 10);
         }
-        return {out[0]->nb_samples, size_t(std::max<long>(0, long(b.size()) - left / 8))};
+        const Frame f{out[0]->nb_samples, size_t(std::max<long>(0, long(b.size()) - left / 8))};
+        return f.size <= size_t(f.samples) * plain + 64 ? f : Frame{};      // where nothing is gained, the sound is stored as it is
     }
     template <class F> void walk(View &d, uint64_t end, F found) {
         for (uint64_t p = 0; p + 16 < end;) {
@@ -106,6 +107,7 @@ public:
         }
     }
 private:
+    const size_t plain;                          // bytes of one sample of all channels
     ContextPtr c;
 };
 }
