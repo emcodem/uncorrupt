@@ -1,4 +1,4 @@
-// Prints everything the analysis finds in a file as JSON, for tests/analysis_parity.py.
+// Prints everything the analysis finds in a file as JSON, for tests/full/analysis_parity.py.
 #include "analysis/infer.h"
 #include <chrono>
 #include <cstdio>

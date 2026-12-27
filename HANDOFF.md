@@ -43,7 +43,7 @@ real old phones and cameras 29/38, one of those a clip skipped as too short. Bef
 ## Known gaps (prototype; C++ where noted)
 - `real.py`: 8 phone files have timing errors of 0.3 to 3 s (pictures exact); `pvvideo_14_` has no intact original.
 - `hevc_x265_444 short_stub` fails without a reference file.
-- Sony (`tests/sony.py`, clips in `corpus/incoming_sony/`): A7 III, A7S and A7S II come back exact, but with tables taken from
+- Sony (`tests/full/sony.py`, clips in `corpus/incoming_sony/`): A7 III, A7S and A7S II come back exact, but with tables taken from
   those same clips. That shows the tables are applied correctly, not that they fit other recordings. A file from another
   model gets wrong brightness and a warning. The limits for "confirmed" (1.3, 1.7) rest on two clips. More clips needed.
   - H.264 4:2:2 10-bit (S-I) works only with a reference file; HEVC 4:2:2 (HS) needs more search time and its scaling lists.
@@ -63,7 +63,7 @@ Results on the reviewed code, 2026-12-27: `cli.py` 27/27, `cli_sound.py` 37/37, 
 Commit `b66ec81` of the prototype can serve as that copy, under the new name.
 
 - Copies that broke off (full size, only zeros from some point on): `filled()` in `core/recover/mend.cpp` lets the file end where the data does, if
-  64 KB or more are empty, and says so (finding `copy`). `tests/stopped_copy.py` 70/70: same packets as from the file cut off there. Before, ProRes, Motion JPEG,
+  64 KB or more are empty, and says so (finding `copy`). `tests/full/stopped_copy.py` 70/70: same packets as from the file cut off there. Before, ProRes, Motion JPEG,
   VP9 and AMR were lost wholly or partly. Only in C++, not in the prototype.
 - `gui/test/run.mjs`, case `late`, once waited in vain for the state `running` on a fully loaded machine; alone it passed twice.
 - Several sound tracks (AAC and PCM, up to 8) are told apart in `core/recover/tracks.cpp` by how each piece goes on, in Matroska by the block
@@ -101,6 +101,12 @@ Commit `b66ec81` of the prototype can serve as that copy, under the new name.
 - The programs contain source paths of the build machine. Does not matter (user, 2026-12-27).
 - `native/release.sh` collects the files for the release page in `build_release`, FFmpeg's source among them (user's decision); the site carries it too.
   The Linux program is linked statically, and was run in a root folder without any libraries.
+- Published 2026-12-27: v0.1.0 on github.com/emcodem/uncorrupt, web version on GitHub Pages. That page still comes from the branch `gh-pages`;
+  `.github/workflows/build.yml` deploys from `main` once the Pages source is set to "GitHub Actions".
+- Tests: `tests/README.md`. `tests/run.py` is the one for every day and for GitHub, `tests/full/` the large collection on this computer.
+  It found three mistakes of v0.1.0, all with short files: HEVC was tried first and for minutes where raw sound covers more of the file than
+  the pictures; the last slice of H.264 pictures was dropped where there were few, so that the picture came back too low; AAC alone was taken for
+  Apple Lossless. The large collection gives the same results as before.
 - `gui/test/run.mjs` keeps its windows off the screen and never takes the keyboard (user's wish): cloaked, and a hook refuses activation (`hidden()` in
   `gui/main.cpp`, only in the test program). WebView2 does not work on a separate desktop: 0x80070578.
 

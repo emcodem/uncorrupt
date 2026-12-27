@@ -7,6 +7,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdir
 import { tmpdir } from 'node:os';
 import { basename, extname, join, normalize, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
+import { broken, prepare } from './files.mjs';
 
 const root = resolve(import.meta.dirname, '../..'), args = process.argv.slice(2);
 const value = (name, other) => { const i = args.indexOf(name); return i < 0 ? other : resolve(args.splice(i, 2)[1]); };
@@ -87,12 +88,12 @@ const save = async path => { await outside('save', path); await outside('none');
 const answer = (t, n) => t.js(`(b => { b.click(); return Number(b.innerText.match(/-?\\d+/)[0]); })([...document.querySelectorAll('[data-topic=contrast] .options button')][${n}])`);
 const wait = async f => { for (let i = 0; i < 200; i++) { if (f()) return true; await pause(50); } return false; };
 
-const corpus = name => join(root, 'corpus/broken', name + '.bin');
+prepare('h264_payload', 'ask_contrast', 'hevc_payload', 'prores');
 const cases = {
   // A new name, then the same file again after a late answer
   async newfile(t, dir, check, same) {
     const file = join(temp, 'Urlaub Ærø.mp4'), to = join(dir, 'Neu – 夏.mp4');
-    copyFileSync(corpus('cavlc_crf31'), file);
+    copyFileSync(broken('ask_contrast'), file);
     await t.give(file);
     const { name } = await t.go();
     check(name === 'Urlaub Ærø.recovered.mp4', 'suggested: ' + name);
@@ -110,7 +111,7 @@ const cases = {
   async replace(t, dir, check, same) {
     const to = join(dir, 'old.mkv');
     writeFileSync(to, 'x'.repeat(5e6));
-    await t.give(corpus('x264_nosei'), 'mkv');
+    await t.give(broken('h264_payload'), 'mkv');
     await t.go();
     await outside('save', to);
     check((await outside('question')).buttons.length === 2, 'asks whether to replace it');
@@ -121,10 +122,10 @@ const cases = {
     await outside('answer', 0);
     await outside('none');
     await t.done();
-    await same(to, await reference(corpus('x264_nosei')));
+    await same(to, await reference(broken('h264_payload')));
   },
   async back(t, dir, check, same) {
-    await t.give(corpus('x264_nosei'), 'mkv');
+    await t.give(broken('h264_payload'), 'mkv');
     await t.go();
     await outside('cancel');
     await outside('none');
@@ -134,10 +135,10 @@ const cases = {
     await save(join(dir, 'without ending'));
     await t.done();
     check(readdirSync(dir).join() === 'without ending.recovered.mkv', 'the ending is added: ' + readdirSync(dir));
-    await same(join(dir, 'without ending.recovered.mkv'), await reference(corpus('x264_nosei')));
+    await same(join(dir, 'without ending.recovered.mkv'), await reference(broken('h264_payload')));
   },
   async stop(t, dir, check) {
-    await t.give(corpus('hevc_x265_ctu32'), 'mp4');
+    await t.give(broken('hevc_payload'), 'mp4');
     await t.go();
     await save(join(dir, 'stopped.mp4'));
     await t.until(`document.querySelector('#dial .past')`);
@@ -148,7 +149,7 @@ const cases = {
   // ProRes does not fit into the MP4 that was asked for
   async otherkind(t, dir, check, same) {
     await send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: temp });
-    await t.give(corpus('prores_pcm'), 'mp4');
+    await t.give(broken('prores'), 'mp4');
     await t.go();
     await save(join(dir, 'prores.mp4'));
     await t.done();
@@ -156,13 +157,13 @@ const cases = {
     check(await wait(() => !readdirSync(dir).length), 'the empty MP4 is gone');
     await t.js(`document.querySelector('#outcome button').click()`);
     await wait(() => existsSync(join(temp, 'recovered.mov')));
-    await same(join(temp, 'recovered.mov'), await reference(corpus('prores_pcm')));
+    await same(join(temp, 'recovered.mov'), await reference(broken('prores')));
   },
   // The browser empties a file that is picked. So the dialog must not list the broken one, whatever its name, unless somebody switches to "All Files"
   async hidden(t, dir, check, same) {
     for (const [given, kind, wanted] of [['clip.mp4', '', '.recovered.mp4'], ['clip.MP4', 'mkv', '.recovered.mkv'], ['clip.mov', '', '.recovered.mov'], ['clip.Recovered.MP4', '', '.repaired.mp4'], ['clip.repaired.mp4', '', '.recovered.mp4']]) {
       const file = join(dir, given);
-      copyFileSync(corpus('x264_nosei'), file);
+      copyFileSync(broken('h264_payload'), file);
       await t.give(file, kind);
       const { name, lists } = await t.go(), only = lists[0].match(/\((.*)\)/)[1];
       check(name === 'clip' + wanted && only === '*' + wanted, `${given}: suggested ${name}, lists ${only}`);
@@ -173,18 +174,18 @@ const cases = {
     }
     // Its name without the ending, typed by hand
     const file = join(dir, 'clip.mp4');
-    copyFileSync(corpus('x264_nosei'), file);
+    copyFileSync(broken('h264_payload'), file);
     await t.give(file);
     await t.go();
     await save(join(dir, 'clip'));
     await t.done();
-    check(readFileSync(file).equals(readFileSync(corpus('x264_nosei'))), 'typed without ending: the broken file is unchanged');
+    check(readFileSync(file).equals(readFileSync(broken('h264_payload'))), 'typed without ending: the broken file is unchanged');
     await same(join(dir, 'clip.recovered.mp4'), await reference(file));
   },
   // Its full name typed by hand (or picked under "All Files") and the question about replacing it confirmed: the page cannot prevent that, but must say what happened
   async itself(t, dir, check) {
     const file = join(dir, 'broken.mp4');
-    copyFileSync(corpus('x264_nosei'), file);
+    copyFileSync(broken('h264_payload'), file);
     await t.give(file);
     check(/Never choose to replace it/.test(await t.text('#hint')), 'the page warns before');
     await t.go();
@@ -198,7 +199,7 @@ const cases = {
   // Another program holds the place when the result is ready
   async locked(t, dir, check, same) {
     const to = join(dir, 'locked.mp4');
-    await t.give(corpus('hevc_x265_ctu32'), 'mp4');
+    await t.give(broken('hevc_payload'), 'mp4');
     await t.go();
     await save(to);
     await wait(() => existsSync(to));
@@ -218,7 +219,7 @@ const cases = {
     await send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: temp });
     await t.js(`document.querySelector('#outcome button').click()`);
     await wait(() => existsSync(join(temp, 'recovered.mp4')));
-    await same(join(temp, 'recovered.mp4'), await reference(corpus('hevc_x265_ctu32'), ['--container', 'mp4']));
+    await same(join(temp, 'recovered.mp4'), await reference(broken('hevc_payload'), ['--container', 'mp4']));
     await outside('unlock');
   },
   async forbidden(t, dir, check, same) {
@@ -226,7 +227,7 @@ const cases = {
     mkdirSync(no);
     execFileSync('icacls', [no, '/deny', `${who}:(WD,AD)`]);
     try {
-      await t.give(corpus('x264_nosei'), 'mkv');
+      await t.give(broken('h264_payload'), 'mkv');
       await t.go();
       await outside('save', join(no, 'a.mkv'));
       const { title, buttons } = await outside('question');
@@ -235,7 +236,7 @@ const cases = {
       await pause(300);
       await save(join(dir, 'b.mkv'));
       await t.done();
-      await same(join(dir, 'b.mkv'), await reference(corpus('x264_nosei')));
+      await same(join(dir, 'b.mkv'), await reference(broken('h264_payload')));
     } finally { execFileSync('icacls', [no, '/remove:d', who]); }
   }
 };

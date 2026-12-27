@@ -39,7 +39,7 @@ add_library(uncorrupt_media STATIC ffmpeg.cpp judge.cpp aac.cpp copy.cpp recordi
 target_include_directories(uncorrupt_media PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(uncorrupt_media PRIVATE uncorrupt_ffmpeg)
 
-# Used by tests/media_parity.py
+# Used by tests/full/media_parity.py
 add_executable(media_parity parity.cpp)
 target_link_libraries(media_parity PRIVATE uncorrupt_media Threads::Threads)
 if(WIN32 AND UNCORRUPT_FFMPEG_DIR)

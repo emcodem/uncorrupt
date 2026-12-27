@@ -1,4 +1,4 @@
-// Runs the library on data prepared by tests/media_parity.py and prints what came out, for comparison with the prototype.
+// Runs the library on data prepared by tests/full/media_parity.py and prints what came out, for comparison with the prototype.
 //   judge PICTURES SETTINGS       every setting alone, then all at once on 8 threads
 //   aac GAPS                      find_aac, then frames and samples at the first rate that fits
 //   write OUT PICTURES SETTINGS ORDER NUM DEN [aac|pcm FILE RATE CHANNELS SKIP]

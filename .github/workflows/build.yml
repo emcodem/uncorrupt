@@ -1,0 +1,166 @@
+# Builds the three versions from scratch and tests them with tests/run.py. From main the web version then goes to GitHub Pages.
+# A tag like v0.2.0 also puts the files of a release together, as a draft that a person has to publish.
+name: Build and test
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+env:
+  PYTHON: python
+
+jobs:
+  linux:
+    name: Linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: "3.14", cache: pip, cache-dependency-path: tests/requirements.txt }
+      - run: pip install -r tests/requirements.txt
+      - name: Every feature has a test
+        run: python tests/run.py --features
+      - name: FFmpeg from an earlier run
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build_native/ffmpeg-linux
+          key: ffmpeg-linux-24.04-${{ hashFiles('native/components.sh', 'native/ffmpeg.sh') }}
+      - run: sudo apt-get install -y -q nasm
+      - run: JOBS=$(nproc) native/build.sh
+      - name: Test
+        run: python tests/run.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux
+          path: |
+            build_native/cli-linux/core/cli/uncorrupt
+            build_native/ffmpeg-linux/build.txt
+            build_native/ffmpeg-linux/LICENSE.md
+
+  windows:
+    name: Windows
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: "3.14", cache: pip, cache-dependency-path: tests/requirements.txt }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: "24" }
+      - run: pip install -r tests/requirements.txt
+      - name: FFmpeg from an earlier run
+        id: ffmpeg
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build_native/ffmpeg-windows
+          key: ffmpeg-windows-2025-${{ hashFiles('native/components.sh', 'native/ffmpeg.sh', 'native/ffmpeg.cmd') }}
+      - if: steps.ffmpeg.outputs.cache-hit != 'true'
+        shell: cmd
+        run: choco install nasm -y --no-progress && set "NASM=C:\Program Files\NASM" && native\ffmpeg.cmd
+      - shell: cmd
+        run: gui\build.cmd
+      - name: Test the command line
+        run: python tests/run.py --exe build_gui/core/cli/uncorrupt.exe
+      - name: Test the window
+        run: node gui/test/run.mjs
+        env: { PYTHON: "${{ env.pythonLocation }}\\python.exe" }
+      - run: gui\package.ps1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows
+          path: |
+            build_gui/package
+            build_gui/gui/page/worker.js
+
+  web:
+    name: Web
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Compiler and FFmpeg from an earlier run
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            third_party
+            build_web/ffmpeg
+            build_web/ffmpeg-build
+          key: web-24.04-${{ hashFiles('native/components.sh', 'web/build/build.sh') }}
+      - run: JOBS=$(nproc) web/build/build.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: site, path: build_web/site }
+
+  web-test:
+    name: Web test ${{ matrix.part }}
+    needs: [linux, web]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix: { part: [1, 2, 3, page] }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: "3.14", cache: pip, cache-dependency-path: tests/requirements.txt }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: "24" }
+      - run: pip install -r tests/requirements.txt
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: site, path: build_web/site }
+      - name: The cases through the page
+        if: matrix.part != 'page'
+        run: python tests/run.py --on web -j 3 --part ${{ matrix.part }}/3
+      - if: matrix.part == 'page'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: linux, path: build_native }
+      - name: What a person sees and does
+        if: matrix.part == 'page'
+        run: |
+          node web/test/run.mjs
+          chmod +x build_native/cli-linux/core/cli/uncorrupt
+          node web/test/engine.mjs --native build_native/cli-linux/core/cli/uncorrupt
+        env: { PYTHON: "${{ env.pythonLocation }}/bin/python" }
+
+  pages:
+    name: GitHub Pages
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: [linux, windows, web-test]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions: { pages: write, id-token: write }
+    environment: { name: github-pages, url: "${{ steps.deploy.outputs.page_url }}" }
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: site, path: site }
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with: { path: site }
+      - id: deploy
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+
+  release:
+    name: Draft of a release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, windows, web-test]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions: { contents: write }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: linux, path: build_native }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: windows, path: build_gui }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: site, path: build_web/site }
+      - run: |
+          grep -qx "set(VERSION ${GITHUB_REF_NAME#v})" gui/CMakeLists.txt || { echo "the tag is not the version in gui/CMakeLists.txt" >&2; exit 1; }
+          PACKAGED=1 native/release.sh
+          gh release create "$GITHUB_REF_NAME" build_release/* --draft --verify-tag --title "uncorrupt ${GITHUB_REF_NAME#v}" --generate-notes
+        env: { GH_TOKEN: "${{ github.token }}" }

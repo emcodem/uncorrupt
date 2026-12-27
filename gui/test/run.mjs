@@ -1,18 +1,19 @@
 // Real recoveries in the window program, compared with the command line. Windows only. Its windows
 // stay off the screen and leave the keyboard alone, so work can go on meanwhile; --visible shows them.
 //   node gui/test/run.mjs [--build DIR] [--native FILE] [--shots DIR] [--visible] [CASE...]
-// Needs corpus/, uncorrupt-window-test.exe and the Python of the prototype (PYTHON, default .venv). Works on copies in a temporary folder.
+// Needs uncorrupt-window-test.exe and the Python of the tests (PYTHON, default .venv), which makes the files. Works on copies in a temporary folder.
 import { execFile, execFileSync, spawn } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, truncateSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
+import { broken, healthy, prepare } from '../../web/test/files.mjs';
 
 const root = resolve(import.meta.dirname, '../..'), args = process.argv.slice(2);
 const value = (name, other) => { const i = args.indexOf(name); return i < 0 ? other : resolve(args.splice(i, 2)[1]); };
 const build = value('--build', join(root, 'build_gui')), shots = value('--shots');
 const native = value('--native', join(build, 'core/cli/uncorrupt.exe')), program = join(build, 'gui/uncorrupt-window-test.exe');
-const python = process.env.PYTHON ?? join(root, '.venv/Scripts/python.exe'), corpus = name => join(root, 'corpus', name);
+const python = process.env.PYTHON ?? join(root, '.venv/Scripts/python.exe'), slow = 'hevc_422';      // its search takes long enough to be interrupted
 for (const p of [native, program, python]) if (!existsSync(p)) throw Error('missing: ' + p);
 const visible = args.indexOf('--visible');
 if (visible >= 0) args.splice(visible, 1);
@@ -79,10 +80,9 @@ async function start(file, { data = mkdtempSync(join(temp, 'data-')), ...env } =
 }
 
 // A copy to work on, in a folder of its own
-function copy(name, as, part = 1) {
+function copy(name, as) {
   const to = join(mkdtempSync(join(temp, 'in-')), as);
-  copyFileSync(corpus(name), to);
-  if (part < 1) truncateSync(to, Math.floor(statSync(to).size * part));
+  copyFileSync(broken(name), to);
   return to;
 }
 async function reference(file, options = []) {
@@ -94,7 +94,7 @@ const folder = (file, n = '') => join(dirname(file), basename(file).replace(/\.\
 
 const cases = {
   async open(check, same) {
-    const file = copy('broken/x264_nosei.bin', 'Urlaub – Ærø 夏 & 100%.mp4'), before = readFileSync(file), t = await start();
+    const file = copy('h264_payload', 'Urlaub – Ærø 夏 & 100%.mp4'), before = readFileSync(file), t = await start();
     await pause(500);      // the first frame
     await t.shot('start-light');
     await t.give(file);
@@ -119,18 +119,18 @@ const cases = {
   },
   // A copy that broke off: full size, but empty from the middle on
   async copy(check, same) {
-    const file = copy('broken/x264_nosei.bin', 'copy.mp4'), data = readFileSync(file), t = await start();
+    const file = copy('h264_payload', 'copy.mp4'), data = readFileSync(file), t = await start();
     writeFileSync(file, data.fill(0, data.length >> 1));
     await t.give(file);
     await t.done();
     const said = await t.text('[data-key=copy]');
-    check(/^Content\s+Only the first 0\.27 of 0\.53 MB have content/.test(said), said);
+    check(/^Content\s+Only the first [\d.]+ of [\d.]+ MB have content/.test(said), said);
     await same(join(folder(file), 'recovered.mp4'), join((await reference(file)).dir, 'recovered.mp4'));
     check(await t.close() === 0, 'closes');
   },
   // Answers after the result: files are replaced, but not one that somebody has changed
   async late(check, same) {
-    const file = copy('broken/cavlc_crf31.bin', 'late.bin'), t = await start(undefined, { UNCORRUPT_GUI_THEME: 'dark' });
+    const file = copy('ask_contrast', 'late.bin'), t = await start(undefined, { UNCORRUPT_GUI_THEME: 'dark' });
     const answer = n => t.js(`(b => { b.click(); return Number(b.innerText.match(/-?\\d+/)[0]); })(document.querySelectorAll('[data-topic=contrast] .options button')[${n}])`);
     await pause(500);      // the first frame
     await t.shot('start-dark');
@@ -155,11 +155,11 @@ const cases = {
   },
   // An answer while the engine still runs, a stop in the middle, and the next file in the same window
   async stop(check, same) {
-    const slow = copy('hevc/x265_hdr_4k.mp4', 'slow.bin', .8), file = copy('broken/cavlc_crf31.bin', 'next.bin'), t = await start();
-    await t.give(slow);
+    const long = copy(slow, 'slow.bin'), file = copy('ask_contrast', 'next.bin'), t = await start();
+    await t.give(long);
     await t.until(`document.querySelector('#dial .past')`);
     await pause(1500);
-    check(await t.js(`document.body.dataset.state === 'running'`) && existsSync(folder(slow)), 'still working');
+    check(await t.js(`document.body.dataset.state === 'running'`) && existsSync(folder(long)), 'still working');
     await t.shot('running-light');
     let longest = 0;
     for (const end = Date.now() + 1500; Date.now() < end;) { const a = Date.now(); await t.outside('list'); await t.js('new Promise(requestAnimationFrame)'); longest = Math.max(longest, Date.now() - a); }
@@ -167,8 +167,8 @@ const cases = {
     const began = Date.now();
     await t.js(`document.getElementById('cancel').click()`);
     check(await t.text('#headline') === 'Stopped', 'stopped');
-    while (existsSync(folder(slow)) && Date.now() - began < 60000) await pause(50);
-    check(!existsSync(folder(slow)), `the engine ended after ${Date.now() - began} ms and left nothing behind`);
+    while (existsSync(folder(long)) && Date.now() - began < 60000) await pause(50);
+    check(!existsSync(folder(long)), `the engine ended after ${Date.now() - began} ms and left nothing behind`);
     await t.give(file);
     await t.until(`document.querySelector('[data-topic=contrast]')`);
     const early = await t.js(`(b => { b.click(); return Number(b.innerText.match(/-?\\d+/)[0]); })(document.querySelectorAll('[data-topic=contrast] .options button')[1])`);
@@ -182,7 +182,7 @@ const cases = {
     while (dir.length < 300) dir = join(dir, 'a folder with a long name');
     mkdirSync('\\\\?\\' + dir, { recursive: true });
     const file = join(dir, 'ünicode.bin');
-    copyFileSync(corpus('broken/x264_nosei.bin'), '\\\\?\\' + file);
+    copyFileSync(broken('h264_payload'), '\\\\?\\' + file);
     const t = await start(file);
     await t.begin(basename(file));
     await t.done();
@@ -192,7 +192,7 @@ const cases = {
     check(existsSync(out), 'the result is next to it');
     const near = join(temp, 'near.mkv');
     copyFileSync(out, near);
-    await same(near, join((await reference(corpus('broken/x264_nosei.bin'))).dir, 'recovered.mkv'));
+    await same(near, join((await reference(broken('h264_payload'))).dir, 'recovered.mkv'));
     check(await t.close() === 0, 'closes');
     const none = await start(join(temp, 'not there.mp4'));
     await none.until(`!document.getElementById('notice').hidden`);
@@ -200,7 +200,7 @@ const cases = {
     check(await none.close() === 0, 'closes');
   },
   async drop(check, same) {
-    const file = copy('like/x265_a.mov', 'dropped.bin', .8), like = corpus('like/x265_b.mov'), t = await start();
+    const file = copy('reference', 'dropped.bin'), like = healthy('h264_10bit_like'), t = await start();
     await t.give(like, '#reference');
     for (const type of ['dragEnter', 'dragOver', 'drop']) await t.send('Input.dispatchDragEvent', { type, x: 300, y: 300, data: { items: [], files: [file], dragOperationsMask: 1 } });
     await t.begin(basename(file));
@@ -210,7 +210,7 @@ const cases = {
     check(await t.close() === 0, 'closes');
   },
   async soundalone(check, same) {
-    const file = copy('broken/aac_only.bin', 'sound.bin'), t = await start(undefined, { UNCORRUPT_GUI_THEME: 'dark' });
+    const file = copy('sound_alone', 'sound.bin'), t = await start(undefined, { UNCORRUPT_GUI_THEME: 'dark' });
     await t.give(file, '#file', 'mp4');
     await t.done();
     const lengths = await t.js(`Promise.all([...document.querySelectorAll('[data-topic=rate] audio')].map(a => new Promise(done => { a.onloadedmetadata = () => done(a.duration); a.onerror = () => done(0); a.load(); })))`);
@@ -220,7 +220,7 @@ const cases = {
     check(await t.close() === 0, 'closes');
   },
   async readonly(check) {
-    const file = copy('broken/x264_nosei.bin', 'locked.bin'), dir = dirname(file), other = mkdtempSync(join(temp, 'chosen-')), who = `${process.env.USERDOMAIN}\\${process.env.USERNAME}`;
+    const file = copy('h264_payload', 'locked.bin'), dir = dirname(file), other = mkdtempSync(join(temp, 'chosen-')), who = `${process.env.USERDOMAIN}\\${process.env.USERNAME}`;
     execFileSync('icacls', [dir, '/deny', `${who}:(WD,AD)`]);
     try {
       let t = await start(undefined, { UNCORRUPT_GUI_FOLDER: other });
@@ -238,7 +238,7 @@ const cases = {
     } finally { execFileSync('icacls', [dir, '/remove:d', who]); }
   },
   async closing(check) {
-    const file = copy('hevc/x265_hdr_4k.mp4', 'closing.bin', .8), data = mkdtempSync(join(temp, 'data-')), t = await start(undefined, { data });
+    const file = copy(slow, 'closing.bin'), data = mkdtempSync(join(temp, 'data-')), t = await start(undefined, { data });
     await t.outside('size', 100, 80, 900, 700);
     await t.give(file);
     await t.until(`document.querySelector('#dial .past')`);
@@ -291,6 +291,7 @@ const cases = {
   }
 };
 
+prepare('h264_payload', 'ask_contrast', 'sound_alone', 'reference', slow);
 let fails = 0;
 for (const name of args.length ? args : Object.keys(cases)) {
   const lines = [], began = Date.now(), known = problems.length;

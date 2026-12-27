@@ -7,9 +7,9 @@ if(MSVC)
   target_compile_definitions(uncorrupt_recover PRIVATE _CRT_SECURE_NO_WARNINGS)      # for getenv
 endif()
 
-# Used by tests/cli.py
+# Used by tests/full/cli.py
 add_executable(recover_api_test api_test.cpp)
 target_link_libraries(recover_api_test PRIVATE uncorrupt_recover)
-if(UNCORRUPT_FFMPEG_DIR)      # next to the program: tests/cli.py looks there, and it has the libraries
+if(UNCORRUPT_FFMPEG_DIR)      # next to the program: tests/full/cli.py looks there, and it has the libraries
   set_target_properties(recover_api_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/core/cli")
 endif()

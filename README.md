@@ -61,6 +61,8 @@ FFmpeg is built from source with only the parts needed (`native/components.sh`) 
     web/build/build.sh       # the browser version, on Linux or WSL
     native/release.sh        # after all of these: the files for the release page, with the source of uncorrupt and FFmpeg
 
+GitHub builds and tests all three versions on every push. The tests make their own files: `python tests/run.py`, see `tests/README.md`.
+
 `core/analysis` finds the units and reads headers, `core/media` is the layer over FFmpeg, `core/recover` the recovery itself
 (interface: `recover.h`), `core/cli` and `core/web` are the command line and the binding for the browser.
 
